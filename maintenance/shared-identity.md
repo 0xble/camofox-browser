@@ -100,8 +100,9 @@ inputs/PID/siblings, main placement and release. See
   failure leaves AppKit hiding and tab creation working, but handoff fails closed
   before unhide with no visible/focused success or ownership transfer.
 - Keep prepare and attach degradation non-retryable for the affected context.
-  Handoff returns HTTP 409 `handoff_unavailable` without escalating a session's
-  failure count. `/health.visibility.handoffUnavailable` reports only `code`,
+  Handoff returns HTTP 409 `handoff_unavailable` without escalating tab
+  frustration or hang streaks and without destroying the session.
+  `/health.visibility.handoffUnavailable` reports only `code`,
   `stage`, and `relaunchRequired`. Keep detailed causes in redacted warning logs.
   Do not retry preparation against the running context or relaunch it automatically.
   Regress with `handoffUnavailable.test.js` and `sharedIdentityHidden.test.js`.
