@@ -68,9 +68,11 @@ The deployed `v1.14.0` baseline is historical provenance, not a source-sync pin.
 Review linked upstream issues/PRs and replacement behavior; update this register
 before publishing any patch change or retirement. Run the patch regressions and
 repository test/build gates, then publish only to `origin` and read back its SHA.
-If reconciliation, tests, or publication cannot complete safely, report `Blocked`
-with the exact failing stage, refs, and recovery action; never silently defer sync.
-Installation, deployment, and runtime activation require separate authorization.
+Resolve conflicts with a recorded patch in the fork PR, keeping upstream behavior plus the patch's intent and adding or keeping its regression test. Fix failing gates and retry under the normal reviewed path, never weakening a test or gate. If a stage still
+fails after a fix, record the exact failing stage, refs, and recovery action;
+never silently defer sync. After landing, deploy the landed release through the
+deployment path with its profile backups and rollback, and verify the live
+runtime. Escalate to Brian only when a patch's intent cannot be preserved, the same fix fails twice, rollback fires twice, or the change crosses money, credentials, production-customer systems, or routing outside this contract.
 
 ### Camoufox engine pin: v158.0.1-beta.41
 
