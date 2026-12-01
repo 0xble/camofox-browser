@@ -65,7 +65,7 @@ test.each([false, true])('open propagates explicit restart acceptance (%s) witho
   const openWindow = jest.fn(async () => ({ ok: true }));
   const transitionIdentity = jest.fn(async (_id, _action, operation) => operation());
   const handler = route('post', '/browser/identities/:userId/open', { normalizeUserId: value => value,
-    sharedIdentities: { owns: () => true }, sharedIdentityWindow: { openWindow }, transitionIdentity });
+    CONFIG: {}, sharedIdentities: { owns: () => true }, sharedIdentityWindow: { openWindow }, transitionIdentity });
   await handler({ params: { userId: 'identity' }, body: { tabId: 'A', allowRestart } }, response());
   expect(openWindow).toHaveBeenCalledWith('identity', 'A', { allowRestart });
   expect(transitionIdentity.mock.calls[0][3]).toEqual({ coalesceKey: JSON.stringify(['A', allowRestart]) });
@@ -91,6 +91,21 @@ test.each([null, { park: {}, main: {} }])('health separates current parking capa
   } }));
   expect(refreshSharedParkDisplay).toHaveBeenCalledTimes(1);
   expect(updateDisplay).toHaveBeenCalledWith(sharedParkDisplay);
+});
+
+test('health reports strict headless identity visibility as disabled, not restart-required', async () => {
+  const refreshSharedParkDisplay = jest.fn();
+  const handler = route('get', '/health', {
+    CONFIG: { sharedIdentityNames: ['identity'], sharedIdentityHeadlessOnly: true },
+    refreshSharedParkDisplay, sharedParkDisplay: null,
+    sessions: new Map([['identity', { sharedIdentity: true, headed: false }]]),
+    os: { platform: () => 'darwin' }, healthState: { isRecovering: false }, browser: null,
+    process, _lastBrowserStopReason: null, getTotalTabCount: () => 1, userNavHealth: new Map(), FLY_MACHINE_ID: null,
+  });
+  const res = response(); await handler({}, res);
+  expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ ok: true, visibility: expect.objectContaining({
+    mode: 'disabled', parking: false, sameContextSessions: 0, restartRequiredSessions: 0,
+  }) }));
 });
 
 test('failed topology discovery degrades explicitly rather than throwing during session creation', async () => {

@@ -11,7 +11,7 @@ function handoffRoute(deps) {
   let handler;
   const start = source.indexOf("app.post('/tabs/:tabId/handoff'");
   const end = source.indexOf('\n});', start) + 5;
-  vm.runInNewContext(source.slice(start, end), { app: { post: (_path, fn) => { handler = fn; } }, ...deps });
+  vm.runInNewContext(source.slice(start, end), { app: { post: (_path, fn) => { handler = fn; } }, CONFIG: {}, ...deps });
   return handler;
 }
 

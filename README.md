@@ -657,7 +657,7 @@ Browser behavior can be tuned in `camofox.config.json`:
 | `MAX_TABS_PER_SESSION` | Max tabs per session | `10` |
 | `SESSION_TIMEOUT_MS` | Session inactivity timeout (0 = never) | `600000` (10min) |
 | `BROWSER_IDLE_TIMEOUT_MS` | Kill browser when idle (0 = never) | `300000` (5min) |
-| `CAMOFOX_INTERACTIVE` | Interactive browser mode: `desktop` opens a real local Camoufox window; `off` keeps normal headless behavior | `off` |
+| `CAMOFOX_INTERACTIVE` | `desktop` opens a local browser window; `off` forces headless operation and disables named-identity window handoff; `auto` allows the default named-identity handoff | `auto` (bundled config) |
 | `HANDLER_TIMEOUT_MS` | Max time for any handler | `30000` (30s) |
 | `MAX_CONCURRENT_PER_USER` | Concurrent request cap per user | `3` |
 | `MAX_OLD_SPACE_SIZE` | Node.js V8 heap limit (MB) | `128` |
@@ -697,7 +697,7 @@ Or set the same preference in `camofox.config.json` and restart the server:
 }
 ```
 
-The environment variable overrides the file setting. Set `CAMOFOX_INTERACTIVE=off` to return to normal headless behavior. This mode is intended for a person using the same machine; it does not expose a remote browser-control service.
+The environment variable overrides the file setting. For a service without a GUI session, set `CAMOFOX_INTERACTIVE=off` (or `interactive.mode: "off"` in the config file). This also keeps named persistent profiles headless, even on macOS with a parking display. Requests to open, focus, or hand off a named identity to a human return `409` with `handoff_unavailable`. Use `auto` or omit the setting to retain named-identity window handoff. Desktop handoff is intended for a person using the same machine; the setting does not expose a remote browser-control service.
 
 ## Architecture
 

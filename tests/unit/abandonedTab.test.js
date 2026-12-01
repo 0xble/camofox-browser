@@ -37,6 +37,7 @@ function fixture() {
   const sessions = new Map([['identity', session]]);
   const box = {
     AsyncLocalStorage,
+    CONFIG: {},
     setTimeout(fn, ms) { const timer = { fn, ms, unref() {} }; timers.add(timer); return timer; },
     clearTimeout(timer) { timers.delete(timer); },
     TAB_LOCK_TIMEOUT_MS: 1000, HANDLER_TIMEOUT_MS: 10, ABANDONED_TAB_TIMEOUT_MS: 20,

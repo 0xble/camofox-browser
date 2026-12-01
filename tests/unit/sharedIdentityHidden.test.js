@@ -12,6 +12,7 @@ import { createDarwinIdentityVisibility, setDarwinAppHidden } from '../../lib/da
 import { findMainDisplay } from '../../lib/park-display-launcher.js';
 import { createSharedIdentityWindowOpener } from '../../lib/shared-identity-window.js';
 import { applySharedTabHandoff } from '../../lib/shared-tab-handoff.js';
+import { loadConfig } from '../../lib/config.js';
 
 const source = await fs.readFile(new URL('../../server.js', import.meta.url), 'utf8');
 function serverFunction(name, dependencies) {
@@ -19,6 +20,36 @@ function serverFunction(name, dependencies) {
   const end = source.indexOf('\n}\n', start) + 2;
   return vm.runInNewContext(`(${source.slice(start, end)})`, dependencies);
 }
+
+test('explicit interactive off keeps a macOS named identity headless and refuses headed acquisition', async () => {
+  const saved = process.env.CAMOFOX_INTERACTIVE;
+  let config;
+  try {
+    process.env.CAMOFOX_INTERACTIVE = 'off';
+    config = loadConfig({ configPath: '/nonexistent/camofox.config.json' });
+  } finally {
+    if (saved === undefined) delete process.env.CAMOFOX_INTERACTIVE;
+    else process.env.CAMOFOX_INTERACTIVE = saved;
+  }
+  const launches = [];
+  const context = { pages: () => [] };
+  const create = serverFunction('createSharedIdentityContext', {
+    os: { platform: () => 'darwin' }, CONFIG: config,
+    refreshSharedParkDisplay: () => assert.fail('headless-only launch must not inspect displays'),
+    createDarwinIdentityVisibility: () => assert.fail('must not create an AppKit controller'),
+    createSharedIdentityVisibility: () => assert.fail('must not create a parking controller'),
+    launchWithVisibilityFallback,
+    launchSharedIdentityContext: async (_profile, { headed, visibility }) => { launches.push({ headed, visibility }); return context; },
+    extensionsForIdentity: () => [], identityIndicator: () => null, launchOptions() {}, firefox: {}, getHostOS() {}, pluginEvents: {}, log() {}, proxyPool: null,
+    sharedIdentityHandoffDisabled: () => Object.assign(new Error('Shared identity handoff disabled'), { code: 'handoff_unavailable', statusCode: 409 }),
+  });
+  assert.equal(await create('identity', '/unused/profile'), context);
+  assert.deepEqual(launches, [{ headed: false, visibility: null }]);
+  for (const options of [{ headed: true }, { parkedOpen: true }]) {
+    await assert.rejects(create('identity', '/unused/profile', options), { code: 'handoff_unavailable', statusCode: 409 });
+  }
+  assert.equal(launches.length, 1);
+});
 
 for (const all of [false, true]) {
   test(`single-display first acquisition and release (all=${all}) retain both tasks' live pages`, async () => {

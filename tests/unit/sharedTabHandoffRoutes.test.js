@@ -8,7 +8,7 @@ function response() {
   const res = { status: jest.fn(() => res), json: jest.fn(() => res) };
   return res;
 }
-function fixture({ parked = true, visibleOther = false, handoff = 'agent' } = {}) {
+function fixture({ parked = true, visibleOther = false, handoff = 'agent', headlessOnly = false } = {}) {
   const page = { isClosed: () => false, bringToFront: jest.fn(async () => {}) };
   const tabState = { page, handoff };
   const humanControlledTabs = new Set(handoff === 'human' ? ['B'] : []);
@@ -25,13 +25,16 @@ function fixture({ parked = true, visibleOther = false, handoff = 'agent' } = {}
   const withTabLock = jest.fn(async (_id, operation) => operation());
   const start = source.indexOf("app.post('/tabs/:tabId/handoff'");
   const end = source.indexOf('\n});', start) + 5;
-  vm.runInNewContext(source.slice(start, end), {
+  const errorStart = source.indexOf('function sharedIdentityHandoffDisabled(');
+  const errorEnd = source.indexOf('\n}\n', errorStart) + 2;
+  vm.runInNewContext(source.slice(errorStart, errorEnd) + '\n' + source.slice(start, end), {
     app: { post: (_path, fn) => { handler = fn; } }, normalizeUserId: String,
+    CONFIG: { sharedIdentityHeadlessOnly: headlessOnly },
     sessions: new Map([['identity', session]]), findTab: (_session, id) => id === 'B' ? { tabState } : null,
     tabNotFoundResponse: res => res.status(404).json({ error: 'Tab not found' }),
     withTabLock, HANDLER_TIMEOUT_MS: 1000, applySharedTabHandoff, humanControlledTabs, log,
     tabLocks: new Map(), armAbandonedTabRecovery: jest.fn(),
-    handleRouteError: (err, _req, res) => res.status(err.statusCode || 500).json({ error: err.message }),
+    handleRouteError: (err, _req, res) => res.status(err.statusCode || 500).json({ error: err.message, ...(err.code && { code: err.code }) }),
   });
   const request = async (value, res = response()) => {
     await handler({ params: { tabId: 'B' }, body: { userId: 'identity', handoff: value } }, res);
@@ -39,6 +42,16 @@ function fixture({ parked = true, visibleOther = false, handoff = 'agent' } = {}
   };
   return { request, handler, session, visibility, page, tabState, humanControlledTabs, log };
 }
+
+test('human handoff on a headless-only identity preserves agent control', async () => {
+  const f = fixture({ parked: false, headlessOnly: true });
+  const res = await f.request('human');
+  expect(res.status).toHaveBeenCalledWith(409);
+  expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ code: 'handoff_unavailable' }));
+  expect(f.page.bringToFront).not.toHaveBeenCalled();
+  expect(f.humanControlledTabs.has('B')).toBe(false);
+  expect(f.tabState.handoff).toBe('agent');
+});
 
 test('parked human handoff moves the requested window even with another window visible', async () => {
   const f = fixture({ visibleOther: true });

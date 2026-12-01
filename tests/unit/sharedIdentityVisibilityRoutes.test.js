@@ -8,10 +8,30 @@ function route(name, dependencies) {
   let handler;
   const start = source.indexOf(`app.post('/browser/identities/:userId/${name}'`);
   const end = source.indexOf('\n});', start) + 5;
-  vm.runInNewContext(source.slice(start, end), { app: { post: (_path, ...args) => { handler = args.at(-1); } }, ...dependencies });
+  const errorStart = source.indexOf('function sharedIdentityHandoffDisabled(');
+  const errorEnd = source.indexOf('\n}\n', errorStart) + 2;
+  vm.runInNewContext(source.slice(errorStart, errorEnd) + '\n' + source.slice(start, end), {
+    app: { post: (_path, ...args) => { handler = args.at(-1); } }, CONFIG: {}, ...dependencies,
+  });
   return handler;
 }
 function response() { const res = { status: jest.fn(() => res), json: jest.fn(() => res) }; return res; }
+
+test.each(['open', 'focus'])('%s refuses headless-only identities before touching a session', async name => {
+  const openWindow = jest.fn(), transitionIdentity = jest.fn(), focus = jest.fn();
+  const handler = route(name, {
+    CONFIG: { sharedIdentityHeadlessOnly: true }, normalizeUserId: String, sharedIdentities: { owns: () => true, focus },
+    sharedIdentityWindow: { openWindow }, transitionIdentity, sessions: new Map(),
+    handleRouteError: (err, _req, res) => res.status(err.statusCode).json({ code: err.code, retryable: err.retryable }),
+  });
+  const res = response();
+  await handler({ params: { userId: 'identity' }, body: { allowRestart: true } }, res);
+  expect(res.status).toHaveBeenCalledWith(409);
+  expect(res.json).toHaveBeenCalledWith({ code: 'handoff_unavailable', retryable: false });
+  expect(transitionIdentity).not.toHaveBeenCalled();
+  expect(openWindow).not.toHaveBeenCalled();
+  expect(focus).not.toHaveBeenCalled();
+});
 
 test('focus shows the requested parked tab and only reports focused after open succeeds', async () => {
   const session = { visibility: {}, headed: false };

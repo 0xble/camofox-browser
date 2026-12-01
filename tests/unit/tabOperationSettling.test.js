@@ -228,7 +228,7 @@ test('the actual handoff route cannot report human control before stale work fin
   const session = { sharedIdentity: true };
   let handler;
   Object.assign(f, {
-    app: { post: (_path, fn) => { handler = fn; } }, normalizeUserId: String,
+    app: { post: (_path, fn) => { handler = fn; } }, normalizeUserId: String, CONFIG: {},
     sessions: new Map([['identity', session]]), findTab: () => ({ tabState }),
     applySharedTabHandoff, log() {},
     handleRouteError: (error, _req, res) => res.status(error.statusCode).json({ code: error.code }),

@@ -167,6 +167,7 @@ const sharedIdentities = new SharedIdentityManager({
 let sharedParkDisplay = null;
 let parkDiscoverySequence = 0, appliedParkDiscovery = 0;
 async function refreshSharedParkDisplay() {
+  if (CONFIG.sharedIdentityHeadlessOnly) return null;
   const sequence = ++parkDiscoverySequence;
   let display = null;
   try { display = await findParkDisplay({ name: CONFIG.parkDisplay }); }
@@ -181,7 +182,7 @@ async function refreshSharedParkDisplay() {
   }
   return sharedParkDisplay;
 }
-if (CONFIG.sharedIdentityNames.length && !await refreshSharedParkDisplay())
+if (!CONFIG.sharedIdentityHeadlessOnly && CONFIG.sharedIdentityNames.length && !await refreshSharedParkDisplay())
   log('warn', 'no park display; shared identity visibility changes may require closing live tabs first');
 
 const app = express();
@@ -1867,15 +1868,23 @@ async function closeAllSessions(reason, { clearDownloads = true, clearLocks = tr
   return failures;
 }
 
+function sharedIdentityHandoffDisabled() {
+  return Object.assign(new Error('Shared identity handoff is disabled by interactive mode off'), {
+    statusCode: 409, code: 'handoff_unavailable', retryable: false,
+  });
+}
+
 async function createSharedIdentityContext(userId, profilePath, { headed = false, parkedOpen = false, transitionCheck = () => {} } = {}) {
   transitionCheck();
+  const headlessOnly = CONFIG.sharedIdentityHeadlessOnly;
+  if (headlessOnly && (headed || parkedOpen)) throw sharedIdentityHandoffDisabled();
   // Keep parking when available. On macOS without it, an initially hidden
   // application supports the same context for agent work and human handoff.
-  const display = headed ? null : await refreshSharedParkDisplay();
+  const display = headed || headlessOnly ? null : await refreshSharedParkDisplay();
   transitionCheck();
   return launchWithVisibilityFallback({ display, profilePath, headed, fallbackHeaded: headed || parkedOpen, log,
     createVisibility: (current, options) => createSharedIdentityVisibility(current, { ...options, discoverDisplay: refreshSharedParkDisplay }),
-    createBackgroundVisibility: os.platform() === 'darwin' ? createDarwinIdentityVisibility : undefined,
+    createBackgroundVisibility: !headlessOnly && os.platform() === 'darwin' ? createDarwinIdentityVisibility : undefined,
     launch: ({ headed, visibility }) => {
       transitionCheck();
       return launchSharedIdentityContext(profilePath, {
@@ -3492,10 +3501,11 @@ app.get('/health', async (req, res) => {
   }
   const visibility = {
     mode: !CONFIG.sharedIdentityNames.length ? 'unconfigured'
+      : CONFIG.sharedIdentityHeadlessOnly ? 'disabled'
       : os.platform() !== 'darwin' ? (CONFIG.parkDisplay === 'off' ? 'disabled' : 'unsupported') : sharedParkDisplay ? 'parking' : 'app-hidden',
     parking: Boolean(sharedParkDisplay),
     sameContextSessions: controllers.filter(session => session.visibility.capability().sameContextHandoff).length,
-    restartRequiredSessions: [...sessions.values()].filter(session => session.sharedIdentity && !session.visibility && !session.headed).length,
+    restartRequiredSessions: CONFIG.sharedIdentityHeadlessOnly ? 0 : [...sessions.values()].filter(session => session.sharedIdentity && !session.visibility && !session.headed).length,
     handoffUnavailable: controllers.map(session => session.visibility.capability().handoffUnavailable).filter(Boolean)
       .map(({ code, stage, relaunchRequired }) => ({ code, stage, relaunchRequired })),
     failedWindows: controllers.reduce((sum, session) => sum + session.visibility.capability().failedWindows, 0),
@@ -3874,6 +3884,7 @@ app.post('/browser/identities/:userId/open', async (req, res) => {
   if (!sharedIdentities.owns(userId)) return res.status(404).json({ error: 'Shared identity not configured' });
   try {
     const requestedTabId = req.body?.tabId ?? null;
+    if (CONFIG.sharedIdentityHeadlessOnly) throw sharedIdentityHandoffDisabled();
     const allowRestart = req.body?.allowRestart === true;
     const result = await transitionIdentity(userId, 'open', waitFor => sharedIdentityWindow.openWindow(userId, requestedTabId, { allowRestart, waitFor }), { coalesceKey: JSON.stringify([requestedTabId, allowRestart]) });
     if (result.busy) return res.status(409).json({ error: 'identity busy' });
@@ -3912,6 +3923,7 @@ app.post('/browser/identities/:userId/open', async (req, res) => {
 app.post('/browser/identities/:userId/focus', async (req, res) => {
   const userId = normalizeUserId(req.params.userId);
   if (!sharedIdentities.owns(userId)) return res.status(404).json({ error: 'Shared identity not configured' });
+  if (CONFIG.sharedIdentityHeadlessOnly) return handleRouteError(sharedIdentityHandoffDisabled(), req, res);
   const session = sessions.get(userId);
   if (session?.visibility || (sharedParkDisplay && !session)) {
     try {
@@ -3964,6 +3976,7 @@ app.post('/tabs/:tabId/handoff', async (req, res) => {
   if (!session?.sharedIdentity) return res.status(409).json({ error: 'Handoff is available only for shared identity tabs' });
   if (!findTab(session, req.params.tabId)) return tabNotFoundResponse(res, req.params.tabId);
   try {
+    if (handoff === 'human' && CONFIG.sharedIdentityHeadlessOnly) throw sharedIdentityHandoffDisabled();
     const nativeRescue = handoff === 'human' && session.visibility?.capability?.().mode === 'app-hidden';
     // AppKit rescue skips the engine input lock only when that lock is held by
     // wedged or settling work. An idle tab still serializes through the lock,
