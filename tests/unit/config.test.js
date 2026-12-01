@@ -151,6 +151,7 @@ describe('loadConfig', () => {
     const config = loadConfig();
 
     expect(config.interactiveMode).toBe('desktop');
+    expect(config.sharedIdentityHeadlessOnly).toBe(false);
     expect(config.serverEnv.CAMOFOX_INTERACTIVE).toBe('desktop');
   });
 
@@ -163,6 +164,12 @@ describe('loadConfig', () => {
 
     fs.writeFileSync(configPath, JSON.stringify({ interactive: { mode: 'surprise' } }));
     expect(loadConfig({ configPath }).interactiveMode).toBe('off');
+    expect(loadConfig({ configPath }).sharedIdentityHeadlessOnly).toBe(false);
+
+    fs.writeFileSync(configPath, JSON.stringify({ interactive: { mode: 'off' } }));
+    expect(loadConfig({ configPath }).sharedIdentityHeadlessOnly).toBe(true);
+    process.env.CAMOFOX_INTERACTIVE = 'auto';
+    expect(loadConfig({ configPath }).sharedIdentityHeadlessOnly).toBe(false);
     fs.rmSync(dir, { recursive: true, force: true });
   });
 

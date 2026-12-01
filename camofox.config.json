@@ -4,7 +4,7 @@
   "version": "1.16.0",
   "newPageTimeoutMs": 10000,
   "interactive": {
-    "mode": "off"
+    "mode": "auto"
   },
   "plugins": {
     "local-hardening": {

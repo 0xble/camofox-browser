@@ -91,6 +91,10 @@ creation, 6 surviving pages, unique exact native bindings, screenshots, retained
 inputs/PID/siblings, main placement and release. See
 [installation discriminator and verification](../docs/verification/native-window-binding.md#installation-lifetime).
 
+### Strict headless named identities
+
+Explicit `CAMOFOX_INTERACTIVE=off` or `interactive.mode: "off"` skips native visibility and parking for named persistent profiles and refuses window open, focus, and human handoff. The bundled `auto` and omitted mode preserve the existing handoff on desktop installations. This keeps dedicated services usable without a GUI session without changing desktop behavior. Unit coverage exercises acquisition, environment precedence, and all 3 visibility entry points. Upstream `jo-inc/camofox-browser` master `31376c2` does not have this fork's named-identity path. Keep this under CAMOFOX-002 until an upstream equivalent covers both service and desktop acquisition.
+
 ### Native main-display app-hidden handoff
 
 - AppKit `hidden=false`/`active=true` proves application state, not physical
