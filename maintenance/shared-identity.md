@@ -196,7 +196,12 @@ commit to roll back without deleting profiles. Exact-origin matching is unchange
 ### Changing Display Topology
 
 Rediscover on creation, visibility commands, health checks, and failed creation. Never
-use the main display for hidden parking. Invalidate native bindings when topology
+use the main display for hidden parking. `/health` never awaits discovery: it
+reports the last known topology and starts at most 1 background refresh, because
+the `osascript` display query can stall past its 5-second timeout under host load
+and turn a healthy server into a failed liveness probe. Creation and visibility
+commands still await a fresh result. Regression coverage is the hung-discovery
+health test in `sharedIdentityTopologyRoutes.test.js`. Invalidate native bindings when topology
 changes. Without an eligible display, retain contexts and pages, create ordinary
 tabs without claiming they are hidden, and refuse show/release with 409
 `parking_unavailable`. Reconnection or resize updates the add-on target in place.

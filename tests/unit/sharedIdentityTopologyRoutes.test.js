@@ -72,13 +72,13 @@ test.each([false, true])('open propagates explicit restart acceptance (%s) witho
 });
 
 test.each([null, { park: {}, main: {} }])('health separates current parking capability from liveness (display=%j)', async sharedParkDisplay => {
-  const updateDisplay = jest.fn(), refreshSharedParkDisplay = jest.fn();
+  const updateDisplay = jest.fn(), refreshSharedParkDisplayInBackground = jest.fn();
   const handoffUnavailable = sharedParkDisplay ? undefined
     : { code: 'handoff_unavailable', stage: 'prepare', cause: 'display query failed', relaunchRequired: true };
   const controller = { updateDisplay, visible: new Map(), capability: () => ({ sameContextHandoff: Boolean(sharedParkDisplay), failedWindows: 2, handoffUnavailable }) };
   const sessions = new Map([['parked', { visibility: controller }], ['legacy', { sharedIdentity: true, headed: false }]]);
   const handler = route('get', '/health', {
-    CONFIG: { sharedIdentityNames: ['identity'], parkDisplay: 'DeskPad' }, refreshSharedParkDisplay, sharedParkDisplay,
+    CONFIG: { sharedIdentityNames: ['identity'], parkDisplay: 'DeskPad' }, refreshSharedParkDisplayInBackground, sharedParkDisplay,
     sessions, os: { platform: () => 'darwin' }, healthState: { isRecovering: false }, browser: null,
     process, _lastBrowserStopReason: null, getTotalTabCount: () => 2, userNavHealth: new Map(), FLY_MACHINE_ID: null,
   });
@@ -89,15 +89,15 @@ test.each([null, { park: {}, main: {} }])('health separates current parking capa
     sameContextSessions: sharedParkDisplay ? 1 : 0, restartRequiredSessions: 1, failedWindows: 2,
     handoffUnavailable: handoffUnavailable ? [{ code: 'handoff_unavailable', stage: 'prepare', relaunchRequired: true }] : [],
   } }));
-  expect(refreshSharedParkDisplay).toHaveBeenCalledTimes(1);
+  expect(refreshSharedParkDisplayInBackground).toHaveBeenCalledTimes(1);
   expect(updateDisplay).toHaveBeenCalledWith(sharedParkDisplay);
 });
 
 test('health reports strict headless identity visibility as disabled, not restart-required', async () => {
-  const refreshSharedParkDisplay = jest.fn();
+  const refreshSharedParkDisplayInBackground = jest.fn();
   const handler = route('get', '/health', {
     CONFIG: { sharedIdentityNames: ['identity'], sharedIdentityHeadlessOnly: true },
-    refreshSharedParkDisplay, sharedParkDisplay: null,
+    refreshSharedParkDisplayInBackground, sharedParkDisplay: null,
     sessions: new Map([['identity', { sharedIdentity: true, headed: false }]]),
     os: { platform: () => 'darwin' }, healthState: { isRecovering: false }, browser: null,
     process, _lastBrowserStopReason: null, getTotalTabCount: () => 1, userNavHealth: new Map(), FLY_MACHINE_ID: null,
@@ -125,4 +125,29 @@ test('a slow older discovery cannot reinstate disconnected topology over a newer
   await expect(refresh()).resolves.toBe(null);
   oldResolve({ park: {}, main: {} });
   await expect(old).resolves.toBe(null);
+});
+
+test('health answers from cached topology while display discovery hangs, with one refresh in flight', async () => {
+  let finish;
+  const refreshSharedParkDisplay = jest.fn(() => new Promise(resolve => { finish = resolve; }));
+  const context = { refreshSharedParkDisplay, backgroundParkDiscovery: null };
+  const start = source.indexOf('function refreshSharedParkDisplayInBackground(');
+  const end = source.indexOf('\n}\n', start) + 2;
+  vm.runInNewContext(`var backgroundParkDiscovery = null; ${source.slice(start, end)}; this.refreshInBackground = refreshSharedParkDisplayInBackground; this.inFlight = () => backgroundParkDiscovery;`, context);
+  const handler = route('get', '/health', {
+    CONFIG: { sharedIdentityNames: ['identity'], parkDisplay: 'DeskPad' }, refreshSharedParkDisplayInBackground: context.refreshInBackground,
+    refreshSharedParkDisplay, sharedParkDisplay: null, sessions: new Map(), os: { platform: () => 'darwin' }, healthState: { isRecovering: false }, browser: null,
+    process, _lastBrowserStopReason: null, getTotalTabCount: () => 0, userNavHealth: new Map(), FLY_MACHINE_ID: null,
+  });
+  const first = response(), second = response();
+  await handler({}, first);
+  await handler({}, second);
+  expect(first.json).toHaveBeenCalledWith(expect.objectContaining({ ok: true }));
+  expect(second.json).toHaveBeenCalledWith(expect.objectContaining({ ok: true }));
+  expect(refreshSharedParkDisplay).toHaveBeenCalledTimes(1);
+  finish(null);
+  await new Promise(resolve => setImmediate(resolve));
+  expect(context.inFlight()).toBe(null);
+  await handler({}, response());
+  expect(refreshSharedParkDisplay).toHaveBeenCalledTimes(2);
 });

@@ -182,6 +182,13 @@ async function refreshSharedParkDisplay() {
   }
   return sharedParkDisplay;
 }
+// Liveness probes must not wait on osascript, which can stall past a probe's
+// timeout under host load. Health reports the last known topology and keeps at
+// most one refresh in flight so repeated probes cannot pile up subprocesses.
+let backgroundParkDiscovery = null;
+function refreshSharedParkDisplayInBackground() {
+  backgroundParkDiscovery ??= refreshSharedParkDisplay().finally(() => { backgroundParkDiscovery = null; });
+}
 if (!CONFIG.sharedIdentityHeadlessOnly && CONFIG.sharedIdentityNames.length && !await refreshSharedParkDisplay())
   log('warn', 'no park display; shared identity visibility changes may require closing live tabs first');
 
@@ -3493,7 +3500,7 @@ async function refreshTabRefs(tabState, options = {}) {
  *                   type: boolean
  */
 app.get('/health', async (req, res) => {
-  if (CONFIG.sharedIdentityNames.length) await refreshSharedParkDisplay();
+  if (CONFIG.sharedIdentityNames.length) refreshSharedParkDisplayInBackground();
   const controllers = [...sessions.values()].filter(session => session.visibility);
   for (const session of controllers) {
     session.visibility.updateDisplay(sharedParkDisplay);
