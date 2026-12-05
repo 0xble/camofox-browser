@@ -1,6 +1,9 @@
 # Native handoff reliability fixes
 
-This branch implements the two P2 findings from [PR #51](https://github.com/0xble/camofox-browser/pull/51).
+[PR #52](https://github.com/0xble/camofox-browser/pull/52) addressed two findings
+from [PR #51](https://github.com/0xble/camofox-browser/pull/51). This page records
+that investigation. The ongoing [shared identity contract](../../maintenance/shared-identity.md#native-main-display-app-hidden-handoff)
+owns maintenance of the behavior.
 
 ## Stable unavailable error
 
