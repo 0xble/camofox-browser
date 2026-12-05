@@ -79,6 +79,7 @@ test.each([null, { park: {}, main: {} }])('health separates current parking capa
   const sessions = new Map([['parked', { visibility: controller }], ['legacy', { sharedIdentity: true, headed: false }]]);
   const handler = route('get', '/health', {
     CONFIG: { sharedIdentityNames: ['identity'], parkDisplay: 'DeskPad' }, refreshSharedParkDisplay, sharedParkDisplay,
+    HEALTH_DISPLAY_BUDGET_MS: 500, setTimeout, clearTimeout, Promise,
     sessions, os: { platform: () => 'darwin' }, healthState: { isRecovering: false }, browser: null,
     process, _lastBrowserStopReason: null, getTotalTabCount: () => 2, userNavHealth: new Map(), FLY_MACHINE_ID: null,
   });
@@ -93,10 +94,31 @@ test.each([null, { park: {}, main: {} }])('health separates current parking capa
   expect(updateDisplay).toHaveBeenCalledWith(sharedParkDisplay);
 });
 
+test('health answers within its display budget when discovery stalls', async () => {
+  jest.useFakeTimers();
+  try {
+    const refreshSharedParkDisplay = jest.fn(() => new Promise(() => {}));
+    const handler = route('get', '/health', {
+      CONFIG: { sharedIdentityNames: ['identity'], parkDisplay: 'DeskPad' }, refreshSharedParkDisplay, sharedParkDisplay: null,
+      HEALTH_DISPLAY_BUDGET_MS: 500, setTimeout, clearTimeout, Promise,
+      sessions: new Map(), os: { platform: () => 'darwin' }, healthState: { isRecovering: false }, browser: null,
+      process, _lastBrowserStopReason: null, getTotalTabCount: () => 0, userNavHealth: new Map(), FLY_MACHINE_ID: null,
+    });
+    const res = response();
+    const pending = handler({}, res);
+    await jest.advanceTimersByTimeAsync(499);
+    expect(res.json).not.toHaveBeenCalled();
+    await jest.advanceTimersByTimeAsync(1);
+    await pending;
+    expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ ok: true }));
+  } finally { jest.useRealTimers(); }
+});
+
 test('health reports strict headless identity visibility as disabled, not restart-required', async () => {
   const refreshSharedParkDisplay = jest.fn();
   const handler = route('get', '/health', {
     CONFIG: { sharedIdentityNames: ['identity'], sharedIdentityHeadlessOnly: true },
+    HEALTH_DISPLAY_BUDGET_MS: 500, setTimeout, clearTimeout, Promise,
     refreshSharedParkDisplay, sharedParkDisplay: null,
     sessions: new Map([['identity', { sharedIdentity: true, headed: false }]]),
     os: { platform: () => 'darwin' }, healthState: { isRecovering: false }, browser: null,
