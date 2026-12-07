@@ -7,7 +7,7 @@ import { handleTabTimeout } from '../../lib/tab-timeout.js';
 import { createPageRegistry, quarantinePage, isQuarantinedPage } from '../../lib/page-registry.js';
 import { createSharedIdentityWindowOpener } from '../../lib/shared-identity-window.js';
 import { SharedIdentityManager } from '../../lib/shared-identity.js';
-import { applySharedTabHandoff } from '../../lib/shared-tab-handoff.js';
+import { applySharedTabHandoff, settleHumanReservation } from '../../lib/shared-tab-handoff.js';
 
 const it = globalThis.it ?? nodeIt;
 const source = readFileSync(new URL('../../server.js', import.meta.url), 'utf8');
@@ -47,7 +47,7 @@ function fixture() {
     findTabOwner(id) { const tabState = group.get(id); return tabState ? { tabState, session, userId: 'identity' } : null; },
     findTab(_session, id) { const tabState = group.get(id); return tabState ? { tabState, group, listItemId: 'task' } : null; },
     isTabLockQueueTimeout: () => false, handleTabTimeout,
-    quarantinePage, clearTabDownloads: async () => {}, log: (...entry) => logs.push(entry), applySharedTabHandoff,
+    quarantinePage, clearTabDownloads: async () => {}, log: (...entry) => logs.push(entry), applySharedTabHandoff, settleHumanReservation,
     AbortController, ensureBrowser: async () => {}, getSearchFallbacks: () => [], validateUrl: () => null,
     isGoogleSearchUrl: () => false, withPageLoadDuration: (_label, operation) => operation(),
     navigatePage: page => page.goto(), NAVIGATE_TIMEOUT_MS: 1000, navigationRequestTimeoutMs: () => 10,
@@ -371,6 +371,94 @@ for (const path of ['safe close', 'destroy', 'recycle', 'shared idle']) {
     assert.throws(() => registry.registerPage(f.session, 'identity', page, 'task'), { code: 'tab_destroyed' });
   });
 }
+
+// Incident 2026-12-07: a native click timed out on a shared tab whose
+// visibility was unconfirmed (fail-closed), so the tab became a human rescue
+// nobody claimed. The mouse move never settled, and every later request got
+// tab_busy/retry until the server restarted.
+async function wedgeOnPossiblyVisibleTab(f, visible = () => true) {
+  f.session.sharedIdentity = true;
+  f.session.visibility = { isPageVisible: page => page === f.group.get('A')?.page && visible() };
+  const mouse = deferred();
+  const click = f.run('A', () => f.timeout(mouse.promise, 5, 'native mouse move', 'native_input_timeout'), 100)
+    .catch(error => error);
+  await turn();
+  await f.fire(5);
+  const error = await click;
+  assert.equal(error.code, 'human_handoff_required');
+  assert.equal(error.statusCode, 409);
+  assert.equal(f.human.has('A'), true);
+  assert.equal(f.locks.get('A').settling, true);
+  return mouse;
+}
+
+it('wedged native input on a possibly visible shared tab returns a recreate signal after the abandoned deadline', async () => {
+  const f = fixture();
+  await wedgeOnPossiblyVisibleTab(f);
+  await assert.rejects(f.run('A', () => assert.fail('overlap')), { code: 'tab_busy', recovery: 'retry' });
+  await f.fire(20);
+  for (const label of ['navigate', 'snapshot']) {
+    await assert.rejects(f.run('A', () => assert.fail(`${label} reached wedged input`)),
+      { code: 'tab_wedged', statusCode: 410, retryable: true, recovery: 'create_new_tab' });
+  }
+  assert.equal(f.group.has('A'), true, 'a page that may still be shown is not closed under a person');
+  assert.deepEqual(f.closed, []);
+  assert.ok(f.logs.some(([level, message, fields]) => level === 'warn' && message === 'unclaimed human rescue wedged' && fields.tabId === 'A'));
+  assert.equal(await f.run('B', async () => 42), 42, 'sibling tabs keep working');
+});
+
+it('an unclaimed rescue that is no longer visible retires at the abandoned deadline', async () => {
+  const f = fixture();
+  let visible = true;
+  await wedgeOnPossiblyVisibleTab(f, () => visible);
+  visible = false;
+  await f.fire(20);
+  assert.equal(f.group.has('A'), false);
+  assert.equal(f.human.has('A'), false);
+  assert.deepEqual(f.closed, ['A']);
+  assert.deepEqual(f.destroyed, ['abandoned_operation']);
+  await assert.rejects(f.run('A', () => assert.fail('retired page received work')), { code: 'tab_destroyed', recovery: 'create_new_tab' });
+});
+
+it('a wedged rescue retires once the page is hidden on a later deadline', async () => {
+  const f = fixture();
+  let visible = true;
+  await wedgeOnPossiblyVisibleTab(f, () => visible);
+  await f.fire(20);
+  assert.equal(f.group.has('A'), true);
+  visible = false;
+  await f.fire(20);
+  assert.equal(f.group.has('A'), false);
+  assert.deepEqual(f.destroyed, ['abandoned_operation']);
+});
+
+it('a human handoff that claims the rescue keeps the tab protected past the deadline', async () => {
+  const f = fixture();
+  await wedgeOnPossiblyVisibleTab(f);
+  // App-hidden macOS (the incident's mode) lets a human rescue a settling tab.
+  Object.assign(f.session.visibility, { visible: new Set(), capability: () => ({ mode: 'app-hidden' }),
+    open: async () => ({ visible: true }) });
+  const res = { json(body) { this.body = body; return this; } };
+  await f.handoff({ params: { tabId: 'A' }, body: { userId: 'identity', handoff: 'human' } }, res);
+  assert.equal(res.error, undefined);
+  await f.fire(20);
+  assert.equal(f.group.has('A'), true);
+  assert.deepEqual(f.closed, []);
+  assert.equal(f.human.has('A'), true);
+  await assert.rejects(f.run('A', () => assert.fail('agent work on a human tab')), { code: 'tab_busy' });
+  assert.equal(f.group.get('A').wedged, undefined, 'a claimed rescue is not reported as wedged');
+});
+
+it('wedged input that finally settles returns the tab to the agent', async () => {
+  const f = fixture();
+  const mouse = await wedgeOnPossiblyVisibleTab(f);
+  await f.fire(20);
+  await assert.rejects(f.run('A', () => assert.fail('overlap')), { code: 'tab_wedged' });
+  mouse.resolve();
+  await turn();
+  assert.equal(f.human.has('A'), false);
+  assert.equal(await f.run('A', async () => 42), 42);
+});
 
 it('generic destruction without an owner is a harmless no-op', () => {
   const f = fixture();
