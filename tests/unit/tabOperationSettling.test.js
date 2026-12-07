@@ -97,19 +97,24 @@ test.each([false, true])('timed-out work refuses retries and handoff until it se
   expect(f.locks.get('A').active).toBe(false);
 });
 
-test('native timeout retires only the affected tab without waiting for the underlying input', async () => {
+test('native timeout keeps the page open until the input settles', async () => {
   const f = fixture(); f.enableRecovery();
   const mouse = deferred(), continuation = jest.fn();
   const first = f.run('A', async () => {
     await f.timeout(mouse.promise, 1, 'native mouse move', 'native_input_timeout');
     continuation();
   }, 100);
-  await expect(first).rejects.toMatchObject({ code: 'tab_destroyed', statusCode: 410 });
-  expect(f.owners.has('A')).toBe(false);
-  expect(f.locks.has('A')).toBe(false);
-  expect(f.owners.has('B')).toBe(true);
+  // Closing the page while Juggler switches to it wedges native input for the
+  // whole browser, so the tab settles like any other timed-out work.
+  await expect(first).rejects.toMatchObject({ code: 'operation_timeout', statusCode: 503, recovery: 'retry' });
+  expect(f.destroyUnresponsiveTab).not.toHaveBeenCalled();
+  expect(f.owners.has('A')).toBe(true);
+  expect(f.locks.get('A').settling).toBe(true);
+  await expect(f.run('A', async () => 42)).rejects.toMatchObject(busy);
+  await expect(f.run('B', async () => 43)).resolves.toBe(43);
   mouse.resolve(); await turn();
   expect(continuation).not.toHaveBeenCalled();
+  await expect(f.run('A', async () => 42)).resolves.toBe(42);
 });
 
 test('native timeout reports a confirmed rescue on the same tab as a human handoff', async () => {
@@ -156,7 +161,7 @@ test('native timeout on a page already shown to a human (identity open) becomes 
   mouse.resolve(); await turn();
 });
 
-test('native timeout waits for an in-flight human handoff and tears down if that rescue fails', async () => {
+test('native timeout waits for an in-flight human handoff and leaves the tab settling if that rescue fails', async () => {
   const f = fixture(); f.enableRecovery();
   const owner = f.owners.get('A');
   const visible = deferred();
@@ -175,8 +180,10 @@ test('native timeout waits for an in-flight human handoff and tears down if that
   await new Promise(resolve => setTimeout(resolve, 60)); // native deadline passes mid-rescue
   visible.reject(new Error('native unavailable'));
   expect(await handoff).toMatchObject({ message: 'native unavailable' });
-  expect(await first).toMatchObject({ code: 'tab_destroyed', statusCode: 410 });
-  expect(f.destroyUnresponsiveTab).toHaveBeenCalled();
+  expect(await first).toMatchObject({ code: 'operation_timeout', statusCode: 503, recovery: 'retry' });
+  expect(f.human.has('A')).toBe(false);
+  expect(f.destroyUnresponsiveTab).not.toHaveBeenCalled();
+  expect(f.locks.get('A').settling).toBe(true);
   mouse.resolve(); await turn();
 });
 

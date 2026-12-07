@@ -846,7 +846,7 @@ async function withTabLock(tabId, operation, timeoutMs = HANDLER_TIMEOUT_MS, { a
     if (err?.code === 'native_input_timeout') {
       // Playwright's Firefox input is an in-engine protocol call, not a
       // cancellable OS helper. Never unlock a live page under its late input.
-      // Retire just this page (bounded close), not its identity or sibling tabs.
+      // Keep the page until that input settles (see below).
       const sameTab = () => {
         const current = findTabOwner(tabId);
         return Boolean(timeoutOwner) && current?.session === timeoutOwner.session && current?.tabState === timeoutOwner.tabState;
@@ -867,15 +867,24 @@ async function withTabLock(tabId, operation, timeoutMs = HANDLER_TIMEOUT_MS, { a
         timeoutOwner.tabState.handoff = 'human';
       }
       if (sameTab() && tabLocks.get(tabId) === lock && !humanControlledTabs.has(tabId)) {
-        const owner = findTabOwner(tabId);
-        if (await destroyUnresponsiveTab(owner.session, tabId, 'native_input_timeout', owner.userId)) throw tabDestroyedError(err);
+        // Do not close the page under pending input. Juggler (through beta.41)
+        // queues every native input in the browser behind one tab switch, and
+        // closing the switch's target mid-switch leaves that queue wedged for
+        // good, so every later click in the identity times out too. A stalled
+        // switch (busy popup, external-app prompt) finishes in 10-25 s if the
+        // page stays. The tab settles like other timed-out work, and the
+        // abandoned-work ceiling still closes input that never settles.
+        log('warn', 'native input timed out; waiting for it to settle', { tabId, userId: timeoutOwner.userId });
+        Object.assign(err, { code: 'operation_timeout', statusCode: 503, retryable: true, recovery: 'retry' });
+      } else if (!sameTab() || !humanControlledTabs.has(tabId)) {
+        // Only a human rescue on this same tab (confirmed or possibly visible)
+        // outranks recovery. A tab that vanished or was replaced meanwhile is
+        // gone, so the caller needs a new one.
+        throw tabDestroyedError(err);
+      } else {
+        // The actual input remains fenced until settlement; do not claim cancellation.
+        Object.assign(err, { code: 'human_handoff_required', statusCode: 409, recovery: 'human_handoff', retryable: false });
       }
-      // Only a human rescue on this same tab (confirmed or possibly visible)
-      // outranks teardown. A tab that vanished or was replaced meanwhile is
-      // gone, so the caller needs a new one.
-      if (!sameTab() || !humanControlledTabs.has(tabId)) throw tabDestroyedError(err);
-      // The actual input remains fenced until settlement; do not claim cancellation.
-      Object.assign(err, { code: 'human_handoff_required', statusCode: 409, recovery: 'human_handoff', retryable: false });
     }
     if (err?.code === 'tab_lock_timeout') {
       const timeoutResult = await handleTimedOutTab(tabId, timeoutOwner);
