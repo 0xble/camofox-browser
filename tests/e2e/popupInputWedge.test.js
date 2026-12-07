@@ -6,23 +6,28 @@ import registerHardening from '../../plugins/local-hardening/index.js';
 
 // Juggler serializes native input for the whole browser on one chain and,
 // through beta.41, waits for TabSwitchDone before each slot's budget starts.
-// A popup that hands its URL to a desktop app (Slack's ssb/redirect) stalls
-// that switch, and closing it mid-switch leaves the wait pending forever, so
-// mouse input in every other page times out and abandoned-tab recovery
-// destroys those tabs. Keyboard input does not take this path.
+// Any popup whose content process stalls that switch, whether busy script or
+// Slack's ssb/redirect handing its URL to a desktop app, leaves the wait
+// pending forever when it is closed mid-switch. Mouse input in every other
+// page then times out and abandoned-tab recovery destroys those tabs.
+// Keyboard input does not take this path.
 
 const BOUND_MS = 12000;
+const BUSY_MS = 20000;
+const POPUPS = {
+  // A content process that does not yield, as a heavy SPA boot does. It
+  // stalls the switch on every host.
+  busy: `<script>setTimeout(() => { const end = Date.now() + ${BUSY_MS}; while (Date.now() < end); }, 200);</script>`,
+  // Slack's ssb/redirect page: hand the URL to the desktop app.
+  launch: '<script>setTimeout(() => { location.href = "slack://open"; }, 200);</script>',
+};
 let site;
 let url;
 
 beforeAll(async () => {
   site = http.createServer((req, res) => {
     res.writeHead(200, { 'content-type': 'text/html' });
-    // Slack's ssb/redirect page: hand the URL to the desktop app.
-    const launch = req.url.startsWith('/launch')
-      ? '<script>setTimeout(() => { location.href = "slack://open"; }, 200);</script>'
-      : '';
-    res.end(`<!doctype html><body style="margin:0"><input id="i">${launch}`);
+    res.end(`<!doctype html><body style="margin:0"><input id="i">${POPUPS[req.url.slice(1)] || ''}`);
   });
   await new Promise((resolve, reject) => {
     site.once('error', reject);
@@ -50,7 +55,7 @@ async function bounded(promise) {
   }
 }
 
-async function popupClose({ hardened, settleFirst = false }) {
+async function popupClose({ popupPage, hardened = false, settleFirst = false }) {
   const options = await launchOptions({ headless: true, humanize: true, geoip: false, exclude_addons: ['UBO'] });
   if (hardened) {
     const events = createPluginEvents();
@@ -63,7 +68,7 @@ async function popupClose({ hardened, settleFirst = false }) {
     const opener = await context.newPage();
     await opener.goto(url);
     // A cross-site popup gets its own content process, as OAuth popups do.
-    const launchUrl = `http://localhost:${site.address().port}/launch`;
+    const launchUrl = `http://localhost:${site.address().port}/${popupPage}`;
     const [popup] = await Promise.all([
       context.waitForEvent('page'),
       opener.evaluate(target => { window.open(target, '_blank'); }, launchUrl),
@@ -90,13 +95,13 @@ async function popupClose({ hardened, settleFirst = false }) {
 
 test('closing a popup mid tab switch wedges mouse input for every page on the pinned engine', async () => {
   // Keyboard input is the control: it does not wait on the switch.
-  expect(await popupClose({ hardened: false })).toEqual({ keyboard: 'ok', mouse: 'timeout' });
+  expect(await popupClose({ popupPage: 'busy' })).toEqual({ keyboard: 'ok', mouse: 'timeout' });
 }, 90000);
 
 test('closing the popup after its input settles leaves mouse input working', async () => {
-  expect(await popupClose({ hardened: false, settleFirst: true })).toEqual({ keyboard: 'ok', mouse: 'ok' });
+  expect(await popupClose({ popupPage: 'busy', settleFirst: true })).toEqual({ keyboard: 'ok', mouse: 'ok' });
 }, 90000);
 
 test('hardened launches never stall on an external-app popup', async () => {
-  expect(await popupClose({ hardened: true })).toEqual({ keyboard: 'ok', mouse: 'ok' });
+  expect(await popupClose({ popupPage: 'launch', hardened: true })).toEqual({ keyboard: 'ok', mouse: 'ok' });
 }, 90000);
