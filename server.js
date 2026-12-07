@@ -16,6 +16,7 @@ import { createFlyHelpers } from './lib/fly.js';
 import { withRequestDeadline } from './lib/request-deadline.js';
 import { createEvaluateOperation } from './lib/evaluate-operation.js';
 import { trackContextTracing } from './lib/context-tracing.js';
+import { createProtectedType } from './lib/protected-type.js';
 import { createPluginEvents, loadPlugins, typeEventPayload } from './lib/plugins.js';
 import { requireAuth, accessKeyMiddleware, timingSafeCompare as _timingSafeCompare, isLoopbackAddress as _isLoopbackAddress } from './lib/auth.js';
 import { sharedIdentityMetadata } from './lib/shared-identity-metadata.js';
@@ -55,7 +56,7 @@ import { actionFromReq, classifyError } from './lib/request-utils.js';
 import { cleanupOrphanedTempFiles, cleanupStaleFirefoxProfiles, removeXvfbDisplayFiles } from './lib/tmp-cleanup.js';
 import { coalesceInflight } from './lib/inflight.js';
 import { INTERACTIVE_ROLES } from './lib/interactive-roles.js';
-import { selectOption } from './lib/select-option.js';
+import { isNativeSelect, selectOption } from './lib/select-option.js';
 import { visibleSelectorCandidate } from './lib/visible-selector.js';
 import { normalizeBrowserKey } from './lib/browser-key.js';
 import { createPageWithSessionRecovery } from './lib/new-page-recovery.js';
@@ -128,6 +129,7 @@ reporter.startWatchdog(30_000, () => {
 // --- Plugin event bus ---
 const pluginEvents = createPluginEvents();
 const evaluateOperation = createEvaluateOperation({ events: pluginEvents });
+const protectedType = createProtectedType();
 
 // --- Shared auth middleware ---
 const authMiddleware = () => requireAuth(CONFIG);
@@ -419,6 +421,12 @@ async function assertLocatorFillable(locator) {
 }
 
 async function fillLocator(locator, text) {
+  // A native <select> takes an option, not text. Cross-origin card expiry
+  // selects are reachable only through their frame-bound ref.
+  if (await isNativeSelect(locator)) {
+    await selectOption(locator, text);
+    return;
+  }
   await assertLocatorFillable(locator);
   await locator.fill(text, { timeout: 10000 });
 }
@@ -5674,6 +5682,13 @@ app.post('/tabs/:tabId/upload', parseUploadBody, async (req, res) => {
  *               submit:
  *                 type: boolean
  *                 description: Press Enter after typing.
+ *               mode:
+ *                 type: string
+ *                 enum: [fill, keyboard, protected]
+ *                 description: fill (default; a native select chooses its matching option), keyboard (real key events), or protected for vault-sourced text into one ref. Protected requires merchantOrigin and no selector or submit; the top-level page must be that exact origin and the ref's document must be it or an allowed payment-processor frame reached only through processor frames. It is refused in traced contexts, never emits an event or logs the text, sanitizes errors, and returns only whether the field now holds the value.
+ *               merchantOrigin:
+ *                 type: string
+ *                 description: Required for mode=protected. Exact top-level origin the caller verified.
  *     responses:
  *       200:
  *         description: Type result.
@@ -5707,7 +5722,7 @@ app.post('/tabs/:tabId/type', async (req, res) => {
   const tabId = req.params.tabId;
   
   try {
-    const { userId, ref, selector, text, mode = 'fill', delay = 30, submit = false, pressEnter = false } = req.body;
+    const { userId, ref, selector, text, mode = 'fill', delay = 30, submit = false, pressEnter = false, merchantOrigin } = req.body;
     const session = sessions.get(normalizeUserId(userId));
     const found = session && findTab(session, tabId);
     if (!found) return tabNotFoundResponse(res, req.params.tabId || req.body?.tabId);
@@ -5716,8 +5731,8 @@ app.post('/tabs/:tabId/type', async (req, res) => {
     const { tabState } = found;
     tabState.toolCalls++; tabState.consecutiveFailures = 0;
     
-    if (mode !== 'fill' && mode !== 'keyboard') {
-      return res.status(400).json({ error: "mode must be 'fill' or 'keyboard'" });
+    if (mode !== 'fill' && mode !== 'keyboard' && mode !== 'protected') {
+      return res.status(400).json({ error: "mode must be 'fill', 'keyboard', or 'protected'" });
     }
     if (typeof text !== 'string') {
       return res.status(400).json({ error: 'text is required' });
@@ -5729,20 +5744,31 @@ app.post('/tabs/:tabId/type', async (req, res) => {
     const selectorErr = selectorValidationError(selector);
     if (selectorErr) throw invalidSelectorError(selectorErr);
     const shouldSubmit = submit || pressEnter;
+    const isProtected = mode === 'protected';
+    if (isProtected && (!ref || selector || shouldSubmit || typeof merchantOrigin !== 'string')) {
+      return res.status(400).json({ error: 'protected type requires ref and merchantOrigin, and no selector or submit' });
+    }
+    let protectedResult = null;
     
     await withTabLock(tabId, async () => {
       // Resolve and focus the target if ref/selector provided
       let locator = null;
       if (ref) {
-        locator = refToLocator(tabState.page, ref, tabState.refs);
+        // A protected frame ref never falls back to a same-named merchant element.
+        const strictFrame = isProtected;
+        locator = refToLocator(tabState.page, ref, tabState.refs, { strictFrame });
         if (!locator) {
           log('info', 'auto-refreshing refs before type', { ref, hadRefs: tabState.refs.size, mode });
           tabState.refs = await refreshTabRefs(tabState, { reason: 'type' });
-          locator = refToLocator(tabState.page, ref, tabState.refs);
+          locator = refToLocator(tabState.page, ref, tabState.refs, { strictFrame });
         }
         if (!locator) { const maxRef = tabState.refs.size > 0 ? `e${tabState.refs.size}` : 'none'; throw new StaleRefsError(ref, maxRef, tabState.refs.size); }
       }
       
+      if (isProtected) {
+        protectedResult = await protectedType(tabState.page, locator, text, { merchantOrigin });
+        return;
+      }
       if (mode === 'fill') {
         if (locator) {
           await fillLocator(locator, text);
@@ -5761,9 +5787,21 @@ app.post('/tabs/:tabId/type', async (req, res) => {
       if (shouldSubmit) await tabState.page.keyboard.press('Enter');
     });
     
+    if (protectedResult) return res.json({ ok: true, ...protectedResult });
     pluginEvents.emit('tab:type', typeEventPayload({ userId: req.body.userId, tabId, text: req.body.text, ref: req.body.ref, mode: req.body.mode }));
     res.json({ ok: true });
   } catch (err) {
+    if (req.body?.mode === 'protected') {
+      // Playwright errors can quote the typed value; never log or return them.
+      log('error', 'type failed', { reqId: req.reqId, secret: true, code: err.code || null });
+      const status = err instanceof StaleRefsError ? 409 : (err.code === 'tab_destroyed' ? 410 : 422);
+      return res.status(status).json({
+        error: 'Protected type refused or failed; take a fresh snapshot and retry with a current ref.',
+        code: err instanceof StaleRefsError ? 'stale_refs' : 'protected_type_failed',
+        retryable: true,
+        recovery: 'snapshot_then_retry',
+      });
+    }
     log('error', 'type failed', { reqId: req.reqId, error: err.message });
     // Handler/native timeouts may still hold the tab lock; locator wait
     // timeouts must keep the browser-error classifier's snapshot recovery.
