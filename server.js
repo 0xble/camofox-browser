@@ -816,7 +816,12 @@ async function withTabLock(tabId, operation, timeoutMs = HANDLER_TIMEOUT_MS, { a
     await lock.acquire(TAB_LOCK_TIMEOUT_MS);
   } catch (err) {
     // Refusing abandoned work must not bypass the existing stuck-tab policy.
-    if (isTabLockQueueTimeout(err) || err?.code === 'tab_busy') {
+    // Native input still settling is the exception: its page fails liveness
+    // for the same reason the input stalled, and closing it mid tab switch
+    // wedges native input for the whole browser. The abandoned-work ceiling
+    // alone bounds it.
+    const nativeSettling = err?.code === 'tab_busy' && lock.nativeInputSettling;
+    if (!nativeSettling && (isTabLockQueueTimeout(err) || err?.code === 'tab_busy')) {
       const result = await handleTimedOutTab(tabId, timeoutOwner, err?.code === 'tab_busy' ? lock : null);
       if (result?.destroyed || result?.reason === 'tab_missing') throw tabDestroyedError(err);
     }
@@ -825,6 +830,7 @@ async function withTabLock(tabId, operation, timeoutMs = HANDLER_TIMEOUT_MS, { a
 
   lock.navigating = navigation;
   const pending = new Set();
+  let nativeInputPending = false;
   try {
     const currentOwner = findTabOwner(tabId);
     if (!timeoutOwner || !currentOwner || currentOwner.tabState?.retired || lock.retired || tabLocks.get(tabId) !== lock ||
@@ -875,6 +881,7 @@ async function withTabLock(tabId, operation, timeoutMs = HANDLER_TIMEOUT_MS, { a
         // page stays. The tab settles like other timed-out work, and the
         // abandoned-work ceiling still closes input that never settles.
         log('warn', 'native input timed out; waiting for it to settle', { tabId, userId: timeoutOwner.userId });
+        nativeInputPending = true;
         Object.assign(err, { code: 'operation_timeout', statusCode: 503, retryable: true, recovery: 'retry' });
       } else if (!sameTab() || !humanControlledTabs.has(tabId)) {
         // Only a human rescue on this same tab (confirmed or possibly visible)
@@ -905,6 +912,7 @@ async function withTabLock(tabId, operation, timeoutMs = HANDLER_TIMEOUT_MS, { a
   } finally {
     if (pending.size && !lock.retired && tabLocks.get(tabId) === lock) {
       lock.settling = true;
+      lock.nativeInputSettling = nativeInputPending;
       lock.rejectQueued(tabBusyError());
       armAbandonedTabRecovery(tabId, lock, timeoutOwner);
       pending.release = () => {
@@ -924,6 +932,7 @@ async function withTabLock(tabId, operation, timeoutMs = HANDLER_TIMEOUT_MS, { a
           if (!humanReservationPending(rescued)) humanControlledTabs.delete(tabId);
         }
         lock.settling = false;
+        lock.nativeInputSettling = false;
         lock.navigating = false;
         lock.release();
       };
@@ -5143,14 +5152,14 @@ app.post('/tabs/:tabId/wait', async (req, res) => {
  *             schema:
  *               $ref: '#/components/schemas/Error'
  *       409:
- *         description: Page changed during the click; caller should take a fresh snapshot and retry with current refs. Or code=human_handoff_required (recovery=human_handoff, retryable=false) after a native input timeout on a tab that is in human control or may be visible to a human (visibility is fail-closed, so an opening or unconfirmed show counts); the tab is kept for a human instead of being retired. Hand the tab to a human instead of retrying.
+ *         description: Page changed during the click; caller should take a fresh snapshot and retry with current refs. Or code=human_handoff_required (recovery=human_handoff, retryable=false) after a native input timeout on a tab that is in human control or may be visible to a human (visibility is fail-closed, so an opening or unconfirmed show counts); the tab is kept for a human. Hand the tab to a human instead of retrying.
  *         content:
  *           application/json:
  *             schema:
  *               $ref: '#/components/schemas/Error'
- *       410: { description: "Tab was retired by timeout recovery or is no longer available (code=tab_destroyed, retryable=true, recovery=create_new_tab), including after a native input timeout retired the tab, or code=tab_wedged (recovery=create_new_tab) when native input on a possibly visible page never settled past the 30 s abandoned deadline and no human claimed it; create a new tab instead of retrying this tab." }
+ *       410: { description: "Tab was retired by timeout recovery or is no longer available (code=tab_destroyed, retryable=true, recovery=create_new_tab), including when timed-out native input never settled past the 30 s abandoned deadline or the tab vanished meanwhile, or code=tab_wedged (recovery=create_new_tab) when native input on a possibly visible page never settled past the 30 s abandoned deadline and no human claimed it; create a new tab instead of retrying this tab." }
  *       422: { description: "Locator wait timeouts remain element_not_actionable (retryable=true, recovery=snapshot_then_retry); take a fresh snapshot and retry with current refs." }
- *       503: { description: "For code=operation_timeout, the action exceeded its budget and may still be running; handler/native timeout classification takes precedence over page-change recovery, not locator wait timeouts. For code=tab_busy, a previous operation is still settling. Both are retryable=true, recovery=retry; retry the same tab after it settles. Past the 30 s abandoned deadline, input that never settled on a page left open for a possible human returns 410 code=tab_wedged (recovery=create_new_tab) instead." }
+ *       503: { description: "For code=operation_timeout, the action exceeded its budget and may still be running, including a native mouse timeout, where the page stays open until that input settles; handler/native timeout classification takes precedence over page-change recovery, not locator wait timeouts. For code=tab_busy, a previous operation is still settling. Both are retryable=true, recovery=retry; retry the same tab after it settles. Past the 30 s abandoned deadline, input that never settled on a page left open for a possible human returns 410 code=tab_wedged (recovery=create_new_tab) instead." }
  */
 app.post('/tabs/:tabId/click', async (req, res) => {
   const tabId = req.params.tabId;

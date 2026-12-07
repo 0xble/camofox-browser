@@ -46,8 +46,10 @@ describe('local-hardening plugin', () => {
 
     expect(options.firefoxUserPrefs).toMatchObject({
       'network.protocol-handler.external-default': false,
-      'network.protocol-handler.warn-external-default': false,
-      'security.external_protocol_requires_permission': false,
+      'network.protocol-handler.external.mailto': false,
     });
+    // Prompt bypasses would let any scheme still enabled launch silently.
+    expect(options.firefoxUserPrefs).not.toHaveProperty('network.protocol-handler.warn-external-default');
+    expect(options.firefoxUserPrefs).not.toHaveProperty('security.external_protocol_requires_permission');
   });
 });

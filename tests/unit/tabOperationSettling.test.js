@@ -117,6 +117,33 @@ test('native timeout keeps the page open until the input settles', async () => {
   await expect(f.run('A', async () => 42)).resolves.toBe(42);
 });
 
+test('repeated retries never close a page whose native input is still settling', async () => {
+  const f = fixture(); f.enableRecovery();
+  const mouse = deferred();
+  await expect(f.run('A', () => f.timeout(mouse.promise, 1, 'native mouse move', 'native_input_timeout'), 100))
+    .rejects.toMatchObject({ code: 'operation_timeout' });
+  // The page fails liveness for the same reason its input stalled, so the
+  // stuck-tab streak must not reach it while that input is pending.
+  for (let i = 0; i < 5; i++) await expect(f.run('A', async () => 42)).rejects.toMatchObject(busy);
+  expect(f.owners.get('A').tabState.page.evaluate).not.toHaveBeenCalled();
+  expect(f.destroyUnresponsiveTab).not.toHaveBeenCalled();
+  expect(f.locks.get('A').settling).toBe(true);
+  mouse.resolve(); await turn();
+  await expect(f.run('A', async () => 42)).resolves.toBe(42);
+  expect(f.locks.get('A').nativeInputSettling).toBe(false);
+});
+
+test('native input that never settles still retires at the abandoned ceiling', async () => {
+  const f = fixture(); f.enableRecovery();
+  f.ABANDONED_TAB_TIMEOUT_MS = 30;
+  await expect(f.run('A', () => f.timeout(new Promise(() => {}), 1, 'native mouse move', 'native_input_timeout'), 100))
+    .rejects.toMatchObject({ code: 'operation_timeout' });
+  for (let i = 0; i < 3; i++) await expect(f.run('A', async () => 42)).rejects.toMatchObject(busy);
+  expect(f.destroyUnresponsiveTab).not.toHaveBeenCalled();
+  await new Promise(resolve => setTimeout(resolve, 60));
+  expect(f.destroyUnresponsiveTab).toHaveBeenCalledWith(expect.anything(), 'A', 'abandoned_operation', undefined);
+});
+
 test('native timeout reports a confirmed rescue on the same tab as a human handoff', async () => {
   const f = fixture(); f.enableRecovery();
   const mouse = deferred();

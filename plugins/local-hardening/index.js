@@ -20,9 +20,12 @@ export default function register(app, ctx) {
       // switch on the one input chain the whole browser shares, so mouse
       // input to every page times out, and closing the switching tab leaves
       // the chain wedged for good (fixed upstream in daijro/camoufox#1093).
+      // Firefox loads an external scheme only when
+      // network.protocol-handler.external.<scheme> (else external-default) is
+      // true, so this blocks every scheme without a prompt. mailto is the one
+      // scheme Firefox enables explicitly, so it is blocked by name.
       'network.protocol-handler.external-default': false,
-      'network.protocol-handler.warn-external-default': false,
-      'security.external_protocol_requires_permission': false,
+      'network.protocol-handler.external.mailto': false,
     };
     ctx.log('info', 'local browser hardening applied', { defaultBrowserCheck: false, telemetry: false });
   });
