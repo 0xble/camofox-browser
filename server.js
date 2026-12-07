@@ -3536,12 +3536,15 @@ async function refreshTabRefs(tabState, options = {}) {
 // Liveness must not wait on macOS display discovery: osascript can stall for
 // seconds under load, which made monitors with short timeouts report a live
 // server as down. Report the newest topology known within this budget instead.
+// Polls during a stall reuse the in-flight probe so osascript runs never pile up.
 const HEALTH_DISPLAY_BUDGET_MS = 500;
+let healthDisplayProbe = null;
 app.get('/health', async (req, res) => {
   if (CONFIG.sharedIdentityNames.length) {
+    healthDisplayProbe ??= refreshSharedParkDisplay().finally(() => { healthDisplayProbe = null; });
     let budgetTimer;
     await Promise.race([
-      refreshSharedParkDisplay(),
+      healthDisplayProbe,
       new Promise(resolve => { budgetTimer = setTimeout(resolve, HEALTH_DISPLAY_BUDGET_MS); }),
     ]);
     clearTimeout(budgetTimer);

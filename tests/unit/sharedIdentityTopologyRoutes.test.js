@@ -72,14 +72,14 @@ test.each([false, true])('open propagates explicit restart acceptance (%s) witho
 });
 
 test.each([null, { park: {}, main: {} }])('health separates current parking capability from liveness (display=%j)', async sharedParkDisplay => {
-  const updateDisplay = jest.fn(), refreshSharedParkDisplay = jest.fn();
+  const updateDisplay = jest.fn(), refreshSharedParkDisplay = jest.fn(async () => sharedParkDisplay);
   const handoffUnavailable = sharedParkDisplay ? undefined
     : { code: 'handoff_unavailable', stage: 'prepare', cause: 'display query failed', relaunchRequired: true };
   const controller = { updateDisplay, visible: new Map(), capability: () => ({ sameContextHandoff: Boolean(sharedParkDisplay), failedWindows: 2, handoffUnavailable }) };
   const sessions = new Map([['parked', { visibility: controller }], ['legacy', { sharedIdentity: true, headed: false }]]);
   const handler = route('get', '/health', {
     CONFIG: { sharedIdentityNames: ['identity'], parkDisplay: 'DeskPad' }, refreshSharedParkDisplay, sharedParkDisplay,
-    HEALTH_DISPLAY_BUDGET_MS: 500, setTimeout, clearTimeout, Promise,
+    HEALTH_DISPLAY_BUDGET_MS: 500, healthDisplayProbe: null, setTimeout, clearTimeout, Promise,
     sessions, os: { platform: () => 'darwin' }, healthState: { isRecovering: false }, browser: null,
     process, _lastBrowserStopReason: null, getTotalTabCount: () => 2, userNavHealth: new Map(), FLY_MACHINE_ID: null,
   });
@@ -100,7 +100,7 @@ test('health answers within its display budget when discovery stalls', async () 
     const refreshSharedParkDisplay = jest.fn(() => new Promise(() => {}));
     const handler = route('get', '/health', {
       CONFIG: { sharedIdentityNames: ['identity'], parkDisplay: 'DeskPad' }, refreshSharedParkDisplay, sharedParkDisplay: null,
-      HEALTH_DISPLAY_BUDGET_MS: 500, setTimeout, clearTimeout, Promise,
+      HEALTH_DISPLAY_BUDGET_MS: 500, healthDisplayProbe: null, setTimeout, clearTimeout, Promise,
       sessions: new Map(), os: { platform: () => 'darwin' }, healthState: { isRecovering: false }, browser: null,
       process, _lastBrowserStopReason: null, getTotalTabCount: () => 0, userNavHealth: new Map(), FLY_MACHINE_ID: null,
     });
@@ -114,11 +114,41 @@ test('health answers within its display budget when discovery stalls', async () 
   } finally { jest.useRealTimers(); }
 });
 
+test('repeated health polls during a stalled discovery reuse one probe, then probe again once it settles', async () => {
+  jest.useFakeTimers();
+  try {
+    let settle;
+    const refreshSharedParkDisplay = jest.fn(() => new Promise(resolve => { settle = resolve; }));
+    const handler = route('get', '/health', {
+      CONFIG: { sharedIdentityNames: ['identity'], parkDisplay: 'DeskPad' }, refreshSharedParkDisplay, sharedParkDisplay: null,
+      HEALTH_DISPLAY_BUDGET_MS: 500, healthDisplayProbe: null, setTimeout, clearTimeout, Promise,
+      sessions: new Map(), os: { platform: () => 'darwin' }, healthState: { isRecovering: false }, browser: null,
+      process, _lastBrowserStopReason: null, getTotalTabCount: () => 0, userNavHealth: new Map(), FLY_MACHINE_ID: null,
+    });
+    for (let poll = 0; poll < 5; poll++) {
+      const res = response();
+      const pending = handler({}, res);
+      await jest.advanceTimersByTimeAsync(500);
+      await pending;
+      expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ ok: true }));
+    }
+    expect(refreshSharedParkDisplay).toHaveBeenCalledTimes(1);
+    settle(null);
+    await jest.advanceTimersByTimeAsync(0);
+    const res = response();
+    const pending = handler({}, res);
+    settle(null);
+    await jest.advanceTimersByTimeAsync(0);
+    await pending;
+    expect(refreshSharedParkDisplay).toHaveBeenCalledTimes(2);
+  } finally { jest.useRealTimers(); }
+});
+
 test('health reports strict headless identity visibility as disabled, not restart-required', async () => {
-  const refreshSharedParkDisplay = jest.fn();
+  const refreshSharedParkDisplay = jest.fn(async () => null);
   const handler = route('get', '/health', {
     CONFIG: { sharedIdentityNames: ['identity'], sharedIdentityHeadlessOnly: true },
-    HEALTH_DISPLAY_BUDGET_MS: 500, setTimeout, clearTimeout, Promise,
+    HEALTH_DISPLAY_BUDGET_MS: 500, healthDisplayProbe: null, setTimeout, clearTimeout, Promise,
     refreshSharedParkDisplay, sharedParkDisplay: null,
     sessions: new Map([['identity', { sharedIdentity: true, headed: false }]]),
     os: { platform: () => 'darwin' }, healthState: { isRecovering: false }, browser: null,
