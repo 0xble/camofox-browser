@@ -33,6 +33,7 @@ describe('protected type into cross-origin processor frames (synthetic Camoufox 
     merchant = createServer((req, res) => {
       res.setHeader('Content-Type', 'text/html');
       if (req.url === '/merchant-frame') return res.end(`<iframe name="nested-pay" src="${processorOrigin}/payframe"></iframe>`);
+      if (req.url === '/sandboxed') return res.end(`<iframe name="sandboxed-shell" sandbox="allow-scripts allow-same-origin" src="/merchant-frame"></iframe>`);
       res.end(`<input aria-label="Name" id="name"><iframe name="vantiv-payframe" src="${processorOrigin}/payframe"></iframe><iframe name="shell" src="/merchant-frame"></iframe><iframe name="other" src="${foreignOrigin}/field"></iframe>`);
     });
     merchantOrigin = await listen(merchant);
@@ -87,6 +88,14 @@ describe('protected type into cross-origin processor frames (synthetic Camoufox 
     await expect(protectedType(page, frame.locator('#pan'), TEST_PAN, { merchantOrigin })).rejects.toThrow();
     await context.tracing.stop();
     expect(await frame.locator('#pan').inputValue()).toBe('');
+  });
+
+  test('refuses a processor frame reached through a sandboxed merchant frame', async () => {
+    await page.goto(`${merchantOrigin}/sandboxed`);
+    const nested = page.frame({ name: 'nested-pay' });
+    await nested.waitForSelector('#pan');
+    await expect(protectedType(page, nested.locator('#pan'), TEST_PAN, { merchantOrigin })).rejects.toThrow('Protected type refused');
+    expect(await nested.locator('#pan').inputValue()).toBe('');
   });
 
   test('a protected write blocks later tracing of the context', async () => {

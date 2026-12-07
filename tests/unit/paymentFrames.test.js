@@ -34,6 +34,8 @@ describe('payment-frame evaluate transport (synthetic cross-origin Camoufox fixt
       res.setHeader('Content-Type', 'text/html');
       if (req.url === '/nested') return res.end(`<iframe src="${processorOrigin}/field"></iframe>`);
       if (req.url === '/processor-shell') return res.end(`<input id="merchant"><iframe id="shell" src="${processorOrigin}/shell"></iframe>`);
+      // Sandbox flags pass to the inner frame, whose own element has no sandbox attribute.
+      if (req.url === '/sandboxed-shell') return res.end(`<input id="merchant"><iframe sandbox="allow-scripts allow-same-origin" src="${processorOrigin}/shell"></iframe><iframe sandbox="allow-scripts" src="${processorOrigin}/shell"></iframe>`);
       res.end(`<input id="merchant"><iframe id="direct" src="${processorOrigin}/field"></iframe><iframe id="nested" src="/nested"></iframe><iframe id="unapproved" src="http://localhost:${processor.address().port}/field"></iframe><iframe sandbox="allow-scripts" src="${processorOrigin}/field"></iframe>`);
     });
     merchantOrigin = await listen(merchant);
@@ -115,6 +117,13 @@ describe('payment-frame evaluate transport (synthetic cross-origin Camoufox fixt
     const inner = found[results.findIndex(reply => reply.result === 'card')];
     await page.frames().find(frame => frame.url() === `${processorOrigin}/shell`).goto(`${processorOrigin}/field`);
     expect((await evaluate(inner)).status).toBe(409);
+  });
+
+  test('frames under a sandboxed processor shell are never discovered', async () => {
+    await page.goto(`${merchantOrigin}/sandboxed-shell`);
+    await Promise.all(page.frames().filter(frame => frame.url() === `${processorOrigin}/field`).map(frame => frame.waitForSelector('#card')));
+    expect(page.frames().filter(frame => frame.url() === `${processorOrigin}/field`)).toHaveLength(2);
+    expect(await discover()).toEqual([]);
   });
 
   test('production allowlist names the Vantiv eProtect and Google Payments processors', async () => {
