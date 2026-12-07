@@ -177,3 +177,13 @@ test.each([
   expect(failure?.[2]).toMatchObject({ stage, sessionExisted: true });
   expect(failure[2].elapsedMs).toBeGreaterThanOrEqual(0);
 });
+
+test('cold-start failure logs that no session existed when the request began', async () => {
+  const pendingPage = deferred();
+  const f = fixture({ pendingPage, empty: true });
+  f.scope.getSession.mockImplementation(async () => { f.scope.sessions.set('shared', f.session); return f.session; });
+  await f.run();
+  expect(f.res.statusCode).toBe(503);
+  const failure = f.logs.find(([, message]) => message === 'tab create failed');
+  expect(failure?.[2]).toMatchObject({ stage: 'new_page', sessionExisted: false });
+});

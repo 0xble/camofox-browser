@@ -4151,6 +4151,7 @@ app.post('/tabs/:tabId/handoff', async (req, res) => {
 app.post('/tabs', async (req, res) => {
   // A deadline 503 otherwise logs only the budget; record which step stalled.
   let stage = 'validate';
+  let sessionExisted;
   const startedAt = Date.now();
   try {
     const { userId, sessionKey, listItemId, url, trace } = req.body;
@@ -4159,6 +4160,7 @@ app.post('/tabs', async (req, res) => {
     if (!userId || !resolvedSessionKey) {
       return res.status(400).json({ error: 'userId and sessionKey required' });
     }
+    sessionExisted = sessions.has(normalizeUserId(userId));
 
     if (url !== undefined && url !== null) {
       const urlErr = validateUrl(url);
@@ -4252,6 +4254,7 @@ app.post('/tabs', async (req, res) => {
             browserRestartsTotal.labels('proxy_retry').inc();
             const key = normalizeUserId(userId);
             const oldSession = sessions.get(key);
+            stage = 'retry_close';
             if (oldSession) {
               await closeSession(key, oldSession, { reason: 'proxy_retry_rotate', clearDownloads: true, clearLocks: true });
             }
@@ -4307,7 +4310,7 @@ app.post('/tabs', async (req, res) => {
   } catch (err) {
     log('error', 'tab create failed', {
       reqId: req.reqId, error: err.message, stage, elapsedMs: Date.now() - startedAt,
-      sessionExisted: sessions.has(normalizeUserId(req.body?.userId)),
+      sessionExisted,
     });
     // SSL certificate errors on initial navigation — non-retriable
     const isSslError = err.message && (
