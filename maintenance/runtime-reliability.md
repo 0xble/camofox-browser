@@ -207,6 +207,17 @@ close rather than assuming a fulfilled close means the page is gone.
   that ceiling, returning agent control re-arms it only for the same still-settling
   lock and page; an existing ceiling is never extended. Deferred lock release is
   one-shot, even for detached continuations or a replaced tab.
+- **Unclaimed visibility rescue:** a native input timeout on a shared page that
+  only may be visible (fail-closed readback) is held for a human, but no handoff
+  claimed it. At the ceiling such a rescue retires like other abandoned work if
+  the page is no longer visible. While it may still be shown, the page stays
+  open for the person, and agent requests get `410 tab_wedged`,
+  `recovery=create_new_tab`, instead of an endless `503 tab_busy` retry. The
+  ceiling re-arms until the page hides or the input settles. Settled input or an
+  explicit handoff in either direction clears the provisional rescue; a human
+  handoff keeps the tab protected as before. Regression: the unclaimed-rescue
+  cases in `abandonedTab.test.js`, from the 2026-12-07 wedge where a never-settling
+  native mouse move held a shared tab at `503` until restart.
 - **Upstream checked:** `jo-inc/camofox-browser` master
   `39c82094013480b373df6600d44c7f036f58356e`. PR #14623 proposes skipping the
   lock for long evaluates, not cancellation or a bounded abandoned-work lifetime.
