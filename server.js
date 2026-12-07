@@ -4150,7 +4150,7 @@ app.post('/tabs/:tabId/handoff', async (req, res) => {
  */
 app.post('/tabs', async (req, res) => {
   // A deadline 503 otherwise logs only the budget; record which step stalled.
-  let stage = 'session';
+  let stage = 'validate';
   const startedAt = Date.now();
   try {
     const { userId, sessionKey, listItemId, url, trace } = req.body;
@@ -4193,6 +4193,7 @@ app.post('/tabs', async (req, res) => {
           { statusCode: 409 },
         );
       }
+      stage = 'session';
       let session = await getSession(userId, { trace: !!trace });
       signal.throwIfAborted();
       
@@ -4255,8 +4256,10 @@ app.post('/tabs', async (req, res) => {
               await closeSession(key, oldSession, { reason: 'proxy_retry_rotate', clearDownloads: true, clearLocks: true });
             }
             signal.throwIfAborted();
+            stage = 'retry_session';
             session = await getSession(userId, { trace: !!trace });
             signal.throwIfAborted();
+            stage = 'retry_new_page';
             const { page: retryPage, lease: retryLease } = await createLeasedPage(session);
             if (signal.aborted) {
               await closeLeasedPage(session, retryPage, retryLease);
@@ -4267,6 +4270,7 @@ app.post('/tabs', async (req, res) => {
             tabState.lastRequestedUrl = url;
             releasePageLease(session, retryLease);
             refreshActiveTabsGauge();
+            stage = 'retry_navigate';
             const navigationResponse = await withTabLock(
               tabId,
               () => withPageLoadDuration('open_url', () => navigatePage(retryPage, url)),

@@ -132,6 +132,8 @@ test.each(['not a URL', '', 0, false, {}, [], ['https://fixture.invalid/'], ['ht
     expect(f.scope.sessions.size).toBe(0);
     expect(f.session.context.newPage).not.toHaveBeenCalled();
     expect(f.emitted).toEqual([]);
+    const failure = f.logs.find(([, message]) => message === 'tab create failed');
+    expect(failure?.[2]).toMatchObject({ stage: 'validate' });
   },
 );
 
