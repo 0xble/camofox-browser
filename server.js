@@ -4149,6 +4149,9 @@ app.post('/tabs/:tabId/handoff', async (req, res) => {
  *       410: { description: "Tab was retired by timeout recovery or is no longer available (code=tab_destroyed, retryable=true, recovery=create_new_tab); create a new tab instead of retrying this tab." }
  */
 app.post('/tabs', async (req, res) => {
+  // A deadline 503 otherwise logs only the budget; record which step stalled.
+  let stage = 'session';
+  const startedAt = Date.now();
   try {
     const { userId, sessionKey, listItemId, url, trace } = req.body;
     // Accept both sessionKey (preferred) and listItemId (legacy) for backward compatibility
@@ -4198,6 +4201,7 @@ app.post('/tabs', async (req, res) => {
       
       // Recycle oldest tab when limits are reached instead of rejecting
       if (totalTabs >= MAX_TABS_PER_SESSION || getTotalTabCount() >= MAX_TABS_GLOBAL) {
+        stage = 'recycle';
         const recycled = session.sharedIdentity
           ? await recycleIdleSharedTab(session, req.reqId, userId)
           : await recycleOldestTab(session, req.reqId, userId);
@@ -4207,6 +4211,7 @@ app.post('/tabs', async (req, res) => {
         }
       }
       
+      stage = 'new_page';
       const createdPage = await createPageWithRecoveryForUser(userId, session, { trace: !!trace, signal });
       session = createdPage.session;
       const page = createdPage.page;
@@ -4225,6 +4230,7 @@ app.post('/tabs', async (req, res) => {
       refreshActiveTabsGauge();
       
       if (url) {
+        stage = 'navigate';
         tabState.lastRequestedUrl = url;
         try {
           const navigationResponse = await withTabLock(
@@ -4295,7 +4301,10 @@ app.post('/tabs', async (req, res) => {
 
     res.json(result);
   } catch (err) {
-    log('error', 'tab create failed', { reqId: req.reqId, error: err.message });
+    log('error', 'tab create failed', {
+      reqId: req.reqId, error: err.message, stage, elapsedMs: Date.now() - startedAt,
+      sessionExisted: sessions.has(normalizeUserId(req.body?.userId)),
+    });
     // SSL certificate errors on initial navigation — non-retriable
     const isSslError = err.message && (
       err.message.includes('SEC_ERROR') ||
