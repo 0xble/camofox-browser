@@ -2,7 +2,7 @@ import { jest } from '@jest/globals';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import fs from 'node:fs';
 import vm from 'node:vm';
-import { applySharedTabHandoff, settleHumanReservation } from '../../lib/shared-tab-handoff.js';
+import { applySharedTabHandoff, settleHumanReservation, humanReservationPending } from '../../lib/shared-tab-handoff.js';
 import { handleTabTimeout } from '../../lib/tab-timeout.js';
 
 const source = fs.readFileSync(new URL('../../server.js', import.meta.url), 'utf8');
@@ -41,7 +41,7 @@ function deferred() {
 function fixture() {
   const owners = new Map(['A', 'B', 'other-identity'].map(id => [id, { tabState: {} }]));
   const box = {
-    AsyncLocalStorage, setTimeout, clearTimeout, settleHumanReservation,
+    AsyncLocalStorage, setTimeout, clearTimeout, settleHumanReservation, humanReservationPending,
     tabLockTimeoutsTotal: { inc() {} }, refreshTabLockQueueDepth() {},
     TAB_LOCK_TIMEOUT_MS: 1000, HANDLER_TIMEOUT_MS: 10, ABANDONED_TAB_TIMEOUT_MS: 1000,
     findTabOwner: id => owners.get(id), isTabLockQueueTimeout: () => false,

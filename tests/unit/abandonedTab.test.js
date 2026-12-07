@@ -7,7 +7,7 @@ import { handleTabTimeout } from '../../lib/tab-timeout.js';
 import { createPageRegistry, quarantinePage, isQuarantinedPage } from '../../lib/page-registry.js';
 import { createSharedIdentityWindowOpener } from '../../lib/shared-identity-window.js';
 import { SharedIdentityManager } from '../../lib/shared-identity.js';
-import { applySharedTabHandoff, settleHumanReservation } from '../../lib/shared-tab-handoff.js';
+import { applySharedTabHandoff, settleHumanReservation, humanReservationPending } from '../../lib/shared-tab-handoff.js';
 
 const it = globalThis.it ?? nodeIt;
 const source = readFileSync(new URL('../../server.js', import.meta.url), 'utf8');
@@ -47,7 +47,7 @@ function fixture() {
     findTabOwner(id) { const tabState = group.get(id); return tabState ? { tabState, session, userId: 'identity' } : null; },
     findTab(_session, id) { const tabState = group.get(id); return tabState ? { tabState, group, listItemId: 'task' } : null; },
     isTabLockQueueTimeout: () => false, handleTabTimeout,
-    quarantinePage, clearTabDownloads: async () => {}, log: (...entry) => logs.push(entry), applySharedTabHandoff, settleHumanReservation,
+    quarantinePage, clearTabDownloads: async () => {}, log: (...entry) => logs.push(entry), applySharedTabHandoff, settleHumanReservation, humanReservationPending,
     AbortController, ensureBrowser: async () => {}, getSearchFallbacks: () => [], validateUrl: () => null,
     isGoogleSearchUrl: () => false, withPageLoadDuration: (_label, operation) => operation(),
     navigatePage: page => page.goto(), NAVIGATE_TIMEOUT_MS: 1000, navigationRequestTimeoutMs: () => 10,
@@ -457,7 +457,51 @@ it('wedged input that finally settles returns the tab to the agent', async () =>
   mouse.resolve();
   await turn();
   assert.equal(f.human.has('A'), false);
+  assert.equal(f.group.get('A').handoff, undefined, 'the rescue does not leave the tab marked human-handed-off');
   assert.equal(await f.run('A', async () => 42), 42);
+});
+
+function appHiddenRescue(f, open) {
+  Object.assign(f.session.visibility, { visible: new Set(), capability: () => ({ mode: 'app-hidden' }), open });
+  const res = { json(body) { this.body = body; return this; } };
+  return { res, pending: f.handoff({ params: { tabId: 'A' }, body: { userId: 'identity', handoff: 'human' } }, res) };
+}
+
+it('a failed human claim of a wedged rescue still re-checks visibility before teardown', async () => {
+  const f = fixture();
+  let visible = true;
+  await wedgeOnPossiblyVisibleTab(f, () => visible);
+  const { res, pending } = appHiddenRescue(f, async () => { throw new Error('window unavailable'); });
+  await pending;
+  assert.equal(res.error?.message, 'window unavailable');
+  assert.equal(f.human.has('A'), true, 'the failed claim restores the unclaimed rescue');
+  await f.fire(20);
+  assert.equal(f.group.has('A'), true, 'a possibly visible page is not closed after a failed claim');
+  assert.deepEqual(f.closed, []);
+  await assert.rejects(f.run('A', () => assert.fail('wedged input')), { code: 'tab_wedged' });
+  visible = false;
+  await f.fire(20);
+  assert.equal(f.group.has('A'), false);
+  assert.deepEqual(f.destroyed, ['abandoned_operation']);
+});
+
+it('input that settles during an in-flight human claim never hands the tab back to the agent', async () => {
+  const f = fixture();
+  const mouse = await wedgeOnPossiblyVisibleTab(f);
+  const shown = deferred();
+  const { res, pending } = appHiddenRescue(f, () => shown.promise);
+  await turn();
+  mouse.resolve();
+  await turn();
+  assert.equal(f.human.has('A'), true, 'the in-flight claim keeps the tab');
+  let reached = false;
+  await assert.rejects(f.run('A', async () => { reached = true; }));
+  assert.equal(reached, false, 'agent work must not reach a page being handed to a person');
+  shown.resolve({ visible: true });
+  await pending;
+  assert.equal(res.error, undefined);
+  assert.equal(f.human.has('A'), true);
+  assert.equal(f.group.get('A').handoff, 'human');
 });
 
 it('generic destruction without an owner is a harmless no-op', () => {

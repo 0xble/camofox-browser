@@ -73,7 +73,7 @@ import { createSharedIdentityIdlePolicy } from './lib/shared-identity-idle.js';
 import { createProfileCleanupGuard, isEligibleForAutomaticCleanup } from './lib/cleanup-policy.js';
 import { closeSessionOnce, hasSessionClose, teardownEphemeralSession, reapAbandonedContexts, settleWithin, SESSION_CLOSE_STEP_TIMEOUT_MS } from './lib/session-close.js';
 import { tabClosable, latestAgentTabId, sweepIdleEphemeralTabs } from './lib/idle-tabs.js';
-import { applySharedTabHandoff, settleHumanReservation } from './lib/shared-tab-handoff.js';
+import { applySharedTabHandoff, settleHumanReservation, humanReservationPending } from './lib/shared-tab-handoff.js';
 import { handleTabTimeout } from './lib/tab-timeout.js';
 import { createVirtualDisplayRegistry } from './lib/plugin-capabilities.js';
 import { killProcessIds } from './lib/browser-processes.js';
@@ -781,10 +781,11 @@ function armAbandonedTabRecovery(tabId, lock, expectedOwner) {
       // signal instead of an endless tab_busy retry. The page stays while it
       // may still be shown, e.g. mid passkey prompt, and retires like other
       // abandoned work once it is not.
-      if (current.tabState.visibilityRescue && humanControlledTabs.has(tabId)) {
+      if (current.tabState.visibilityRescue) {
         if (current.session.visibility?.isPageVisible?.(current.tabState.page)) {
           if (!current.tabState.wedged) log('warn', 'unclaimed human rescue wedged', { tabId, userId: current.userId });
           current.tabState.wedged = true;
+          humanControlledTabs.add(tabId);
           armAbandonedTabRecovery(tabId, lock, expectedOwner);
           return;
         }
@@ -860,10 +861,10 @@ async function withTabLock(tabId, operation, timeoutMs = HANDLER_TIMEOUT_MS, { a
       // also counts, because keeping a possibly visible page is the safe side.
       if (sameTab() && !humanControlledTabs.has(tabId) && timeoutOwner.session?.sharedIdentity
           && timeoutOwner.session.visibility?.isPageVisible?.(timeoutOwner.tabState.page)) {
+        // Unclaimed until a human handoff commits; bounded by the abandoned deadline.
+        timeoutOwner.tabState.visibilityRescue = { previousHandoff: timeoutOwner.tabState.handoff };
         humanControlledTabs.add(tabId);
         timeoutOwner.tabState.handoff = 'human';
-        // Unclaimed until a human handoff commits; bounded by the abandoned deadline.
-        timeoutOwner.tabState.visibilityRescue = true;
       }
       if (sameTab() && tabLocks.get(tabId) === lock && !humanControlledTabs.has(tabId)) {
         const owner = findTabOwner(tabId);
@@ -901,11 +902,17 @@ async function withTabLock(tabId, operation, timeoutMs = HANDLER_TIMEOUT_MS, { a
         if (lock.retired || tabLocks.get(tabId) !== lock) return;
         // Settled input no longer needs protection from teardown, so an
         // unclaimed rescue returns the tab to the agent.
+        // A human claim still in flight keeps the tab and decides its owner.
         const settledOwner = findTabOwner(tabId);
-        if (settledOwner?.tabState === timeoutOwner?.tabState && settledOwner?.tabState?.visibilityRescue) {
-          delete settledOwner.tabState.visibilityRescue;
-          delete settledOwner.tabState.wedged;
-          humanControlledTabs.delete(tabId);
+        const rescued = settledOwner?.tabState;
+        if (rescued && rescued === timeoutOwner?.tabState && rescued.visibilityRescue) {
+          const { previousHandoff } = rescued.visibilityRescue;
+          delete rescued.visibilityRescue;
+          delete rescued.wedged;
+          // A committing claim sets handoff=human itself.
+          if (previousHandoff === undefined) delete rescued.handoff;
+          else rescued.handoff = previousHandoff;
+          if (!humanReservationPending(rescued)) humanControlledTabs.delete(tabId);
         }
         lock.settling = false;
         lock.navigating = false;
