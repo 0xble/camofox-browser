@@ -36,4 +36,18 @@ describe('local-hardening plugin', () => {
       'existing.preference': true,
     });
   });
+
+  test('never hands external-scheme links to a desktop app', () => {
+    const events = createPluginEvents();
+    register({}, { events, log: jest.fn() });
+    const options = { firefoxUserPrefs: {} };
+
+    events.emit('browser:launching', { options });
+
+    expect(options.firefoxUserPrefs).toMatchObject({
+      'network.protocol-handler.external-default': false,
+      'network.protocol-handler.warn-external-default': false,
+      'security.external_protocol_requires_permission': false,
+    });
+  });
 });

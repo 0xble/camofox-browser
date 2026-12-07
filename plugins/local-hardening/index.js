@@ -14,6 +14,15 @@ export default function register(app, ctx) {
       // Keep beta.30 automation semantics: beta.41's driver-only exemption
       // does not reach target=_blank retargeting in Firefox's parent process.
       'dom.disable_open_during_load': false,
+      // Never hand slack://, zoommtg:// and similar links to a desktop app.
+      // Their "open external application" prompt stalls every tab switch
+      // in the window for 10-25 s. Through beta.41 Juggler waits for that
+      // switch on the one input chain the whole browser shares, so mouse
+      // input to every page times out, and closing the switching tab leaves
+      // the chain wedged for good (fixed upstream in daijro/camoufox#1093).
+      'network.protocol-handler.external-default': false,
+      'network.protocol-handler.warn-external-default': false,
+      'security.external_protocol_requires_permission': false,
     };
     ctx.log('info', 'local browser hardening applied', { defaultBrowserCheck: false, telemetry: false });
   });
