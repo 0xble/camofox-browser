@@ -1,5 +1,6 @@
 import { jest, test, expect } from '@jest/globals';
 import { createDarwinIdentityVisibility } from '../../lib/darwin-identity-visibility.js';
+import { isQuarantinedPage } from '../../lib/page-registry.js';
 
 test('native rescue and release work while Firefox stalls and reconcile a late focus', async () => {
   let finishBringToFront;
@@ -25,4 +26,24 @@ test('native rescue and release work while Firefox stalls and reconcile a late f
   finishBringToFront();
   await new Promise(resolve => setImmediate(resolve));
   expect(setHidden.mock.calls.map(call => call[1])).toEqual([false, false, false, true, true]);
+});
+
+test('timed-out page creation quarantines and closes the late page before UI registration', async () => {
+  let resolvePage;
+  const page = { isClosed: () => false, close: jest.fn(async () => {}) };
+  const visibility = createDarwinIdentityVisibility('/profile', {
+    rootPid: 100,
+    timeoutMs: 10,
+    snapshot: () => [{ pid: 200, ppid: 100, args: '/Applications/Camoufox.app/Contents/MacOS/camoufox --profile /profile' }],
+    setHidden: jest.fn(async (_pid, hidden) => ({ hidden, active: !hidden })),
+  });
+
+  const pending = visibility.newPage({ newPage: () => new Promise(resolve => { resolvePage = resolve; }) });
+  await expect(pending).rejects.toMatchObject({ code: 'request_timeout' });
+  const register = visibility.shouldRegisterUIPage(page);
+  resolvePage(page);
+  await expect(register).resolves.toBe(false);
+  await new Promise(resolve => setImmediate(resolve));
+  expect(isQuarantinedPage(page)).toBe(true);
+  expect(page.close).toHaveBeenCalledWith({ runBeforeUnload: false });
 });
