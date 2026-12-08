@@ -22,7 +22,7 @@ let profileDir;
 beforeEach(async () => { profileDir = await fs.mkdtemp(path.join(os.tmpdir(), 'camofox-expiry-')); });
 afterEach(async () => { await fs.rm(profileDir, { recursive: true, force: true }); });
 
-function fixture({ parked = true } = {}) {
+function fixture({ background = true } = {}) {
   const order = [];
   const cookies = [{ name: 'synthetic', value: 'fixture', domain: 'fixture.test', path: '/', expires: -1 }];
   const context = { cookies: jest.fn(async () => { order.push('snapshot'); return cookies; }),
@@ -31,8 +31,8 @@ function fixture({ parked = true } = {}) {
   context.pages = () => [tab.page];
   const session = { sharedIdentity: true, keepOpen: true, headed: false, lastAccess: 0,
     tabGroups: new Map([['task', new Map([['tab', tab]])]]), context,
-    visibility: parked ? { visible: new Map(), release: jest.fn(async () => true) } : null };
-  if (parked) session.visibility.open = jest.fn(async () => { session.visibility.visible.set(1, {}); });
+    visibility: background ? { visible: new Map(), release: jest.fn(async () => true) } : null };
+  if (background) session.visibility.open = jest.fn(async () => { session.visibility.visible.set(1, {}); });
   const sharedIdentities = new SharedIdentityManager({ identities: ['fixture'], profileDir });
   sharedIdentities.contexts.set('fixture', context);
   const deps = {
@@ -55,8 +55,8 @@ function fixture({ parked = true } = {}) {
   return { deps, session, tab, context, cookies, order, sweep };
 }
 
-test.each([true, false])('eligible expired hidden session checkpoints and closes once (parked=%s)', async parked => {
-  const f = fixture({ parked });
+test.each([true, false])('eligible expired hidden session checkpoints and closes once (background=%s)', async background => {
+  const f = fixture({ background });
   await f.sweep();
   await f.sweep();
   await f.sweep();
@@ -66,7 +66,7 @@ test.each([true, false])('eligible expired hidden session checkpoints and closes
   expect(f.deps.releaseIdentity).not.toHaveBeenCalled();
   expect(f.deps.transitionIdentity).not.toHaveBeenCalled();
   expect(f.context.close).toHaveBeenCalledTimes(1);
-  if (parked) expect(f.session.visibility.release).not.toHaveBeenCalled();
+  if (background) expect(f.session.visibility.release).not.toHaveBeenCalled();
   const checkpoint = JSON.parse(await fs.readFile(cookieCheckpointPath(profileDir, 'fixture'), 'utf8'));
   expect(checkpoint).toMatchObject({ cleanShutdown: true, cookies: f.cookies });
 });
@@ -148,7 +148,7 @@ test('human open during cookie preparation succeeds and cancels expiry', async (
   f.context.cookies.mockImplementationOnce(async () => { entered.resolve(); await resume.promise; return f.cookies; });
   const opener = createSharedIdentityWindowOpener({ manager: f.deps.sharedIdentities, sessions: f.deps.sessions,
     getSession: serverFunction('getSession', f.deps), closeSession: f.deps.closeSession,
-    registerPage: () => 'tab', isBusy: key => f.deps.identityBusy(key, f.deps.sessions.get(key)), parkingEnabled: true });
+    registerPage: () => 'tab', isBusy: key => f.deps.identityBusy(key, f.deps.sessions.get(key)), backgroundVisibilityEnabled: true });
   const pending = f.sweep();
   await entered.promise;
   expect(await opener.openWindow('fixture', 'tab')).toMatchObject({ ok: true, focused: true });
@@ -167,14 +167,14 @@ test('human open during cookie preparation succeeds and cancels expiry', async (
   expect(f.deps.sessions.has('fixture')).toBe(false);
 });
 
-test('a parked open cannot reuse a context once destructive close has begun', async () => {
+test('a background open cannot reuse a context once destructive close has begun', async () => {
   const f = fixture();
   const entered = deferred(), resume = deferred();
   f.context.close.mockImplementationOnce(async () => { entered.resolve(); await resume.promise; });
   const pending = f.sweep();
   await entered.promise;
   const getSession = serverFunction('getSession', f.deps);
-  await expect(getSession('fixture', { parkedOpen: true })).rejects.toMatchObject({ statusCode: 409 });
+  await expect(getSession('fixture', { backgroundOpen: true })).rejects.toMatchObject({ statusCode: 409 });
   expect(f.session.visibility.open).not.toHaveBeenCalled();
   resume.resolve();
   await pending;

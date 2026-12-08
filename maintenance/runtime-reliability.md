@@ -77,33 +77,28 @@ regression passes against the same failure mode, then retire the local repair.
   cleanup, or revert the repair commit.
 - **Retire when:** upstream closes idle tabs inside live sessions.
 
-#### Shared hidden/parked tabs and managed popups
+#### Shared hidden tabs and managed popups
 
 - **Behavior:** a shared tab's `lastAgentActivityAt` controls eligibility, not
   whether its browser process is headed or the desktop keyboard/mouse is idle.
-  The 60 s sweep and cap admission both reclaim verified hidden/parked tabs
+  The 60 s sweep and cap admission both reclaim verified hidden tabs
   after five minutes by default, oldest eligible first at the cap.
   `CAMOFOX_HIDDEN_TAB_IDLE_MIN` overrides that shared default, including `0`
   to disable cleanup. Ordinary non-shared tabs retain their 30-minute default.
   The most recent tab, visible/handed-off windows, unknown visibility, active
   or queued locks, creation leases and downloads remain protected. Visibility,
   activity and transition fences are rechecked after asynchronous native reads.
-  Parking refresh resolves the current Firefox window and reads its already
-  bound native number; it never binds, moves or resizes a window. Managed
-  popups are located against their classification-parked window at
-  registration (bounded, fire-and-forget), with one bounded, per-page-deduped
-  locate retry inside cleanup; a hung evaluate, timeout or ambiguity fails
-  closed for that page only. Unbound,
-  missing, ambiguous or non-parked native geometry fails closed.
-  Managed popups use the same task registry and safety checks as their opener;
+  App-hidden refresh reads native application visibility and never binds, moves
+  or resizes a window. Managed popups use the same task registry and safety
+  checks as their opener. Unknown visibility fails closed for cleanup;
   background page events and passive tab lists do not renew agent activity.
   Visible-window release still uses the independent desktop HID policy.
 - **Root cause:** both shared cleanup paths required 30 minutes of system-wide
   HID inactivity merely because a context was headed, even when its windows
-  were parked. Continuous desktop use indefinitely deferred otherwise idle
+  were hidden. Continuous desktop use indefinitely deferred otherwise idle
   tabs and popups; the orphan reaper only handles untracked pages.
 - **Surfaces:** `server.js` (`recycleIdleSharedTab`, `cleanIdleSharedSessions`),
-  `lib/config.js`, `lib/shared-identity-visibility.js`,
+  `lib/config.js`, `lib/darwin-identity-visibility.js`,
   `tests/unit/sharedIdleVisibility.test.js`, `tests/unit/headedSharedTabRecycling.test.js`,
   `tests/unit/idleConfig.test.js`, `tests/e2e/sharedIdleTabs.test.js`.
 - **Regression:** `node --test tests/unit/headedSharedTabRecycling.test.js`;
@@ -111,7 +106,7 @@ regression passes against the same failure mode, then retire the local repair.
   suites `sharedIdleTabs`, `sharedPersistentLifecycle`, `sharedIdentityVisibility`.
   Use scratch HOME/TMPDIR and `CAMOFOX_DISABLE_DEFAULT_ADDONS=1`.
 - **Rollback:** set `CAMOFOX_HIDDEN_TAB_IDLE_MIN=0` to disable idle-tab cleanup,
-  or revert this repair. No native-window binding, parking uniqueness,
+  or revert this repair. No native-window binding, window-placement uniqueness,
   exact-origin matching or identity-wide serialization changes.
 - **Retire when:** upstream supplies equivalent per-page visibility/activity
   safety and these regressions pass.
@@ -170,8 +165,8 @@ Retirement/reselection audit inventory:
 | Shutdown/restart/disconnect/admin stop | Fence old preparation; bound cookies/close; still attempt all contexts and browser finalization. |
 | Session publication/pending URL restoration | Fence before publication; preserve pending URL on failure; filter retired blank pages. |
 | Registry replacement and popup adoption | Both registration entrypoints reject quarantine; replacement retires outgoing object; old-context events cannot adopt it. |
-| Parked/legacy/app-hidden acquisition | Filter requested/last-used/context selections and recheck after asynchronous focus/visibility. |
-| Manager focus and native/parked visibility | Reject quarantine before focusing/showing, including retirement while queued. |
+| Legacy/app-hidden acquisition | Filter requested/last-used/context selections and recheck after asynchronous focus/visibility. |
+| Manager focus and native visibility | Reject quarantine before focusing/showing, including retirement while queued. |
 | Human/agent handoff and release restoration | Reject retired target; filter protected/last-used/fallback selections. |
 | Launch/fallback/browser self-test | Only unpublished contexts; unconfirmed launch close retains profile ownership and blocks relaunch. |
 
@@ -200,7 +195,7 @@ close rather than assuming a fulfilled close means the page is gone.
   closure, then the tab is removed and callers must create a new tab. The old
   page is quarantined from all registration paths even when closure cannot be
   confirmed, so it cannot acquire a fresh tab ID and overlap abandoned work.
-  Both parked and legacy handoff selection exclude it before opening or focusing
+  Both hidden and legacy handoff selection exclude it before opening or focusing
   a page, including requested-tab, last-used and context-page fallbacks. Download
   file cleanup cannot retain the lock or keep its identity busy. Normal settlement
   and explicit close cancel the timer. If a human handoff defers recovery past
