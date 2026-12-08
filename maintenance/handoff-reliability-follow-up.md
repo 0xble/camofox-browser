@@ -15,7 +15,7 @@ human control or unhide the application.
 ## Diagnosable degradation
 
 Prepare and attach failures emit a WARN at degradation time. The production
-logger is forwarded through both direct and parking-fallback launch paths.
+logger is forwarded through both direct and AppKit-hidden launch paths.
 Capability and `/health.visibility.handoffUnavailable` expose only the stage,
 stable code and `relaunchRequired: true`. Detailed causes remain in WARN logs,
 with profile paths and private HTTP endpoints redacted. No identity name or

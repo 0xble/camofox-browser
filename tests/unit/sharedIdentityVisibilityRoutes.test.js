@@ -33,7 +33,7 @@ test.each(['open', 'focus'])('%s refuses headless-only identities before touchin
   expect(focus).not.toHaveBeenCalled();
 });
 
-test('focus shows the requested parked tab and only reports focused after open succeeds', async () => {
+test('focus shows the requested background tab and only reports focused after open succeeds', async () => {
   const session = { visibility: {}, headed: false };
   const result = { ok: true, tabId: 'B', focused: true, restarted: false };
   const openWindow = jest.fn(async () => result), legacyFocus = jest.fn();
@@ -59,12 +59,12 @@ test('release passes the optional requested tab and distinct coalescing key', as
   expect(transitionIdentity.mock.calls[0][3]).toEqual({ coalesceKey: '["B",false]' });
 });
 
-test.each([false, true])('last-URL restoration respects the parked page factory (parked=%s)', async parked => {
+test.each([false, true])('last-URL restoration respects the background page factory (background=%s)', async background => {
   const blank = { isClosed: () => false, url: () => 'about:blank', goto: jest.fn(async () => {}) };
   const restored = { isClosed: () => false, url: () => 'about:blank#camofox-restored', goto: jest.fn(async () => {}) };
   const visibility = { newPage: jest.fn(async () => restored), isManagedPage: () => true };
   const context = { pages: () => [blank], newPage: jest.fn(async () => restored), on: jest.fn(),
-    sharedIdentityVisibility: parked ? visibility : null };
+    sharedIdentityVisibility: background ? visibility : null };
   const urls = new Map([['identity', 'https://fixture.test/previous']]);
   const registerSharedIdentityPage = jest.fn();
   const getSession = serverFunction('getSession', {
@@ -75,19 +75,19 @@ test.each([false, true])('last-URL restoration respects the parked page factory 
     isQuarantinedPage, sharedIdentityLastUrls: urls, registerSharedIdentityPage, log: jest.fn(),
   });
   const session = await getSession('identity');
-  const target = parked ? restored : blank;
+  const target = background ? restored : blank;
   expect(target.goto).toHaveBeenCalledWith('https://fixture.test/previous', { timeout: 10_000 });
   expect(session.lastUsedPage).toBe(target);
   expect(urls.has('identity')).toBe(false);
   expect(context.newPage).not.toHaveBeenCalled();
-  expect(visibility.newPage).toHaveBeenCalledTimes(parked ? 1 : 0);
-  if (parked) {
+  expect(visibility.newPage).toHaveBeenCalledTimes(background ? 1 : 0);
+  if (background) {
     expect(blank.goto).not.toHaveBeenCalled();
     expect(registerSharedIdentityPage).toHaveBeenCalledWith(session, 'identity', restored);
   }
 });
 
-test('a parked createPage rejection during last-URL restore still yields a usable session', async () => {
+test('a background createPage rejection during last-URL restore still yields a usable session', async () => {
   const visibility = { newPage: jest.fn(async () => { throw new Error('window visibility operation timed out'); }), isManagedPage: () => true };
   const context = { pages: () => [], newPage: jest.fn(), on: jest.fn(), sharedIdentityVisibility: visibility };
   const urls = new Map([['identity', 'https://fixture.test/previous']]);
@@ -117,7 +117,7 @@ function serverFunction(name, dependencies) {
 }
 
 test.each([[null, false], ['B', false], [null, true], ['B', true]])(
-  'release during first parked session creation preserves the context (tabId=%s, headedOnly=%s)', async (tabId, headedOnly) => {
+  'release during first background session creation preserves the context (tabId=%s, headedOnly=%s)', async (tabId, headedOnly) => {
     const sessions = new Map(), sessionCreations = new Map([['identity', Promise.resolve()]]);
     const visible = new Map([[2, { windowId: 2, tabId: 2 }]]);
     const visibility = { visible, release: jest.fn(async () => { visible.clear(); return true; }) };
@@ -139,7 +139,7 @@ test.each([[null, false], ['B', false], [null, true], ['B', true]])(
     expect(page.state).toBe('unsaved'); expect(session.headed).toBe(false);
   });
 
-test('parked release without tabId succeeds and always recomputes headed from live handoffs', async () => {
+test('background release without tabId succeeds and always recomputes headed from live handoffs', async () => {
   const visible = new Map([[2, { windowId: 2, tabId: 2 }]]);
   const visibility = { visible, release: jest.fn(async () => { visible.clear(); return true; }) };
   const session = { visibility, headed: true };

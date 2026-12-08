@@ -9,7 +9,7 @@ async function fixture() {
   const session = { lastUsedPage: null, visibility: {} };
   const sessions = new Map([['personal', session]]);
   const manager = { owns: key => key === 'personal', closings: new Set() };
-  let busy = false, parked = false, unavailable = false;
+  let busy = false, background = false, unavailable = false;
   const app = express();
   // Match server.js: evaluate and upload bypass the global parser, but parse in their routes.
   const globalJson = express.json();
@@ -17,7 +17,7 @@ async function fixture() {
   app.use(createSharedIdentityRequestTracker({ getSessions: () => sessions, manager,
     normalizeUserId: value => value === 'alias' ? 'personal' : value,
     findTab: (_session, id) => id.toLowerCase() === 'tab-1' ? { tabState: { page } } : null,
-    transitioning: () => busy, requests, parkedVisibility: key => parked && key === 'personal',
+    transitioning: () => busy, requests, backgroundVisibility: key => background && key === 'personal',
     unavailable: key => unavailable && key === 'personal' ? { statusCode: 503, message: 'identity unavailable', code: 'identity_unavailable' } : null }));
   app.post('/tabs/:tabId/evaluate', express.json(), (req, res) => res.json({ body: req.body, tracked: requests.get('personal') || 0 }));
   app.post('/tabs/:tabId/upload', express.json(), (req, res) => res.json({ body: req.body, tracked: requests.get('personal') || 0 }));
@@ -26,7 +26,7 @@ async function fixture() {
   const server = await new Promise(resolve => { const s = app.listen(0, '127.0.0.1', () => resolve(s)); });
   const post = (url, body) => fetch(`http://127.0.0.1:${server.address().port}${url}`, {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
-  return { requests, session, manager, page, setBusy: value => { busy = value; }, setParked: value => { parked = value; }, setUnavailable: value => { unavailable = value; }, server, post };
+  return { requests, session, manager, page, setBusy: value => { busy = value; }, setBackground: value => { background = value; }, setUnavailable: value => { unavailable = value; }, server, post };
 }
 
 describe('shared identity HTTP tracking and transition gate', () => {
@@ -42,14 +42,14 @@ describe('shared identity HTTP tracking and transition gate', () => {
     expect((await f.post('/tabs/tab-1/navigate', { userId: 'alias' })).status).toBe(409);
   });
 
-  test('legacy focus keeps the transition gate; parked focus bypasses it', async () => {
+  test('legacy focus keeps the transition gate; background focus bypasses it', async () => {
     f.setBusy(true);
     const gated = await f.post('/browser/identities/alias/focus', {});
     expect(gated.status).toBe(409); expect(await gated.json()).toEqual({ error: 'identity busy' });
     f.setBusy(false);
     await f.post('/browser/identities/alias/focus', {});
     expect(f.requests.get('personal') || 0).toBe(0); // counted for the request lifetime, then released
-    f.setBusy(true); f.setParked(true);
+  f.setBusy(true); f.setBackground(true);
     const response = await f.post('/browser/identities/alias/focus', {});
     expect(response.status).toBe(409);
     expect(await response.json()).toEqual({ error: 'identity is headless; use open' });
@@ -83,13 +83,13 @@ describe('shared identity HTTP tracking and transition gate', () => {
   });
 });
 
-test.each(['open', 'focus'])('parked %s is active work without a transition gate or wait', action => {
+test.each(['open', 'focus'])('background %s is active work without a transition gate or wait', action => {
   const requests = new Map();
   const manager = { owns: key => key === 'fixture', closings: new Set() };
   const sessions = new Map([['fixture', { visibility: {} }]]);
   const tracker = createSharedIdentityRequestTracker({ getSessions: () => sessions, manager,
     normalizeUserId: String, findTab: () => null, transitioning: () => true, requests,
-    parkedVisibility: () => true });
+    backgroundVisibility: () => true });
   const response = Object.assign(new EventEmitter(), { status: jest.fn().mockReturnThis(), json: jest.fn() });
   const next = jest.fn();
   tracker({ path: `/browser/identities/fixture/${action}` }, response, next);
@@ -124,7 +124,7 @@ test.each(['open', 'focus'])('legacy %s fallback is not counted before visibilit
   const manager = { owns: key => key === 'fixture', closings: new Set() };
   const tracker = createSharedIdentityRequestTracker({ getSessions: () => new Map(), manager,
     normalizeUserId: String, findTab: () => null, transitioning: () => false, requests,
-    parkedVisibility: () => true });
+    backgroundVisibility: () => true });
   const response = Object.assign(new EventEmitter(), { status: jest.fn().mockReturnThis(), json: jest.fn() });
   const next = jest.fn();
   tracker({ path: `/browser/identities/fixture/${action}` }, response, next);

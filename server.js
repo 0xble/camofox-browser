@@ -22,8 +22,7 @@ import { sharedIdentityMetadata } from './lib/shared-identity-metadata.js';
 import { createSharedIdentityWindowOpener } from './lib/shared-identity-window.js';
 import { createSharedIdentityRequestTracker } from './lib/shared-identity-requests.js';
 import { launchSharedIdentityContext } from './lib/shared-identity-launch.js';
-import { findParkDisplay } from './lib/park-display-launcher.js';
-import { launchWithVisibilityFallback, createSharedIdentityVisibility } from './lib/shared-identity-visibility.js';
+import { launchWithVisibility } from './lib/shared-identity-background.js';
 import { createDarwinIdentityVisibility } from './lib/darwin-identity-visibility.js';
 import { identityIndicator } from './lib/identity-indicator.js';
 import { extensionsForIdentity } from './lib/profile-extensions.js';
@@ -164,27 +163,6 @@ const sharedIdentities = new SharedIdentityManager({
   logger: { warn: (msg, fields) => log('warn', msg, fields) },
 });
 
-let sharedParkDisplay = null;
-let parkDiscoverySequence = 0, appliedParkDiscovery = 0;
-async function refreshSharedParkDisplay() {
-  if (CONFIG.sharedIdentityHeadlessOnly) return null;
-  const sequence = ++parkDiscoverySequence;
-  let display = null;
-  try { display = await findParkDisplay({ name: CONFIG.parkDisplay }); }
-  catch (error) {
-    log('warn', 'park display discovery failed', { error: error.message });
-  }
-  // Discovery may overlap across callers. A slow older snapshot must not undo a
-  // newer disconnect or reconnect. This orders results without gating requests.
-  if (sequence > appliedParkDiscovery) {
-    sharedParkDisplay = display;
-    appliedParkDiscovery = sequence;
-  }
-  return sharedParkDisplay;
-}
-if (!CONFIG.sharedIdentityHeadlessOnly && CONFIG.sharedIdentityNames.length && !await refreshSharedParkDisplay())
-  log('warn', 'no park display; shared identity visibility changes may require closing live tabs first');
-
 const app = express();
 const globalJsonParser = express.json({ limit: '100kb' });
 // Express routing is case-insensitive and non-strict by default, so these
@@ -269,7 +247,7 @@ const identityTransitions = new Map();
  *             properties:
  *               tabId:
  *                 type: string
- *                 description: Release only this tab's window; unknown IDs return 404 in parking mode. Without parking, live-tab release is refused unless all is true.
+ *                 description: Release only this tab's window; live-tab release is refused unless the identity can stay open or all is true.
  *               all:
  *                 type: boolean
  *                 default: false
@@ -288,7 +266,7 @@ const identityTransitions = new Map();
  *       403: { description: Bearer authentication required. }
  *       404: { description: Shared identity is not configured. }
  *       400: { description: all and tabId cannot be combined. }
- *       409: { description: "Identity is busy, or context_close_required because no parking display can preserve live tabs." }
+ *       409: { description: "Identity is busy, or context_close_required because closing would discard live tab state." }
  *       500: { description: Cookie snapshot or checkpoint/close failed. }
  */
 app.post('/browser/identities/:userId/release', authMiddleware(), async (req, res) => {
@@ -305,7 +283,7 @@ app.post('/browser/identities/:userId/release', authMiddleware(), async (req, re
 app.use(createSharedIdentityRequestTracker({
   getSessions: () => sessions, manager: sharedIdentities, normalizeUserId, findTab,
   transitioning: key => identityTransitions.has(key) || sharedIdentityWindow?.transitioning(key), requests: sharedIdentityRequests,
-  parkedVisibility: sharedIdentityParked,
+  backgroundVisibility: sharedIdentityBackground,
   unavailable: key => sharedIdentityWindow?.unavailable?.(key) || null,
 }));
 // Agent requests, not browser focus or passive page events, determine hidden-tab
@@ -1874,16 +1852,14 @@ function sharedIdentityHandoffDisabled() {
   });
 }
 
-async function createSharedIdentityContext(userId, profilePath, { headed = false, parkedOpen = false, transitionCheck = () => {} } = {}) {
+async function createSharedIdentityContext(userId, profilePath, { headed = false, backgroundOpen = false, transitionCheck = () => {} } = {}) {
   transitionCheck();
   const headlessOnly = CONFIG.sharedIdentityHeadlessOnly;
-  if (headlessOnly && (headed || parkedOpen)) throw sharedIdentityHandoffDisabled();
-  // Keep parking when available. On macOS without it, an initially hidden
-  // application supports the same context for agent work and human handoff.
-  const display = headed || headlessOnly ? null : await refreshSharedParkDisplay();
+  if (headlessOnly && (headed || backgroundOpen)) throw sharedIdentityHandoffDisabled();
+  // Keep named identities headed and hidden through AppKit on macOS so live
+  // tabs survive agent work and explicit human handoff.
   transitionCheck();
-  return launchWithVisibilityFallback({ display, profilePath, headed, fallbackHeaded: headed || parkedOpen, log,
-    createVisibility: (current, options) => createSharedIdentityVisibility(current, { ...options, discoverDisplay: refreshSharedParkDisplay }),
+  return launchWithVisibility({ profilePath, headed,
     createBackgroundVisibility: !headlessOnly && os.platform() === 'darwin' ? createDarwinIdentityVisibility : undefined,
     launch: ({ headed, visibility }) => {
       transitionCheck();
@@ -1897,7 +1873,7 @@ async function createSharedIdentityContext(userId, profilePath, { headed = false
   });
 }
 
-async function getSession(userId, { trace = false, headed = false, parkedOpen = false, transitionCheck = () => {} } = {}) {
+async function getSession(userId, { trace = false, headed = false, backgroundOpen = false, transitionCheck = () => {} } = {}) {
   const initialGeneration = typeof sessionLifecycleGeneration === 'undefined' ? 0 : sessionLifecycleGeneration;
   let generation = initialGeneration;
   const generationCheck = () => {
@@ -2007,7 +1983,7 @@ async function getSession(userId, { trace = false, headed = false, parkedOpen = 
       if (!sharedIdentity) await pluginEvents.emitAsync('session:creating', { userId: key, contextOptions });
       transitionCheck();
       const context = sharedIdentity
-        ? await sharedIdentities.open(key, profilePath => createSharedIdentityContext(key, profilePath, { headed, parkedOpen, transitionCheck }))
+        ? await sharedIdentities.open(key, profilePath => createSharedIdentityContext(key, profilePath, { headed, backgroundOpen, transitionCheck }))
         : await browser.newContext(contextOptions);
       const checkAcquisition = () => {
         try { generationCheck(); }
@@ -2084,7 +2060,7 @@ async function getSession(userId, { trace = false, headed = false, parkedOpen = 
         if (!created.headed && sharedIdentityLastUrls.has(key)) {
           const url = sharedIdentityLastUrls.get(key);
           // The session is already published; a page-creation failure (e.g. a
-          // parking bridge timeout) must only skip restoration, not fail creation.
+          // visibility bridge timeout) must only skip restoration, not fail creation.
           try {
             transitionCheck();
             const page = created.createPage ? await created.createPage()
@@ -2450,7 +2426,7 @@ async function recycleIdleSharedTab(session, reqId, userId) {
   if (sessions.get(userId) !== session || identityTransitions.has(userId)
     || (typeof sharedIdentityWindow !== 'undefined' && sharedIdentityWindow?.unavailable?.(userId))) return null;
   try { await session.visibility?.refresh?.(); } catch { return null; }
-  // Headed does not mean user-visible: parked/off-screen and app-hidden pages
+  // Headed does not mean user-visible: AppKit-hidden pages
   // use agent idleness, independent of keyboard/mouse use elsewhere. The final
   // per-page closability check still protects every visible or handed-off page.
   if (sessions.get(userId) !== session || identityTransitions.has(userId)
@@ -3464,10 +3440,9 @@ async function refreshTabRefs(tabState, options = {}) {
  *                   type: integer
  *                 visibility:
  *                   type: object
- *                   description: Parking capability independent of liveness. Existing legacy headless contexts require an explicitly accepted restart before show.
+ *                   description: App-hidden handoff capability independent of liveness. Existing legacy headless contexts require an explicitly accepted restart before show.
  *                   properties:
- *                     mode: { type: string, enum: [parking, app-hidden, unavailable, disabled, unsupported, unconfigured] }
- *                     parking: { type: boolean }
+ *                     mode: { type: string, enum: [app-hidden, disabled, unsupported, unconfigured] }
  *                     sameContextSessions: { type: integer }
  *                     restartRequiredSessions: { type: integer }
  *                     failedWindows: { type: integer }
@@ -3493,17 +3468,14 @@ async function refreshTabRefs(tabState, options = {}) {
  *                   type: boolean
  */
 app.get('/health', async (req, res) => {
-  if (CONFIG.sharedIdentityNames.length) await refreshSharedParkDisplay();
   const controllers = [...sessions.values()].filter(session => session.visibility);
   for (const session of controllers) {
-    session.visibility.updateDisplay(sharedParkDisplay);
     session.headed = session.visibility.isVisible?.() ?? session.visibility.visible.size > 0;
   }
   const visibility = {
     mode: !CONFIG.sharedIdentityNames.length ? 'unconfigured'
       : CONFIG.sharedIdentityHeadlessOnly ? 'disabled'
-      : os.platform() !== 'darwin' ? (CONFIG.parkDisplay === 'off' ? 'disabled' : 'unsupported') : sharedParkDisplay ? 'parking' : 'app-hidden',
-    parking: Boolean(sharedParkDisplay),
+      : os.platform() !== 'darwin' ? 'unsupported' : 'app-hidden',
     sameContextSessions: controllers.filter(session => session.visibility.capability().sameContextHandoff).length,
     restartRequiredSessions: CONFIG.sharedIdentityHeadlessOnly ? 0 : [...sessions.values()].filter(session => session.sharedIdentity && !session.visibility && !session.headed).length,
     handoffUnavailable: controllers.map(session => session.visibility.capability().handoffUnavailable).filter(Boolean)
@@ -3688,16 +3660,16 @@ app.get('/browser/identities', authMiddleware(), (req, res) => {
 });
 
 // Serialize opposite operations without returning an open result to a release
-// caller (or vice versa). A queued operation installs its gate immediately.
-// In parking mode visibility changes never relaunch, so they take no identity gate.
-function sharedIdentityParked(userId) {
-  return Boolean(sessions.get(userId)?.visibility || (sharedParkDisplay && !sessions.has(userId)));
+// caller (or vice versa). App-hidden visibility changes never relaunch, so they
+// take no identity gate.
+function sharedIdentityBackground(userId) {
+  return Boolean(sessions.get(userId)?.visibility);
 }
 
 function transitionIdentity(userId, action, operation, { coalesceKey = null } = {}) {
   const blocked = typeof sharedIdentityWindow !== 'undefined' ? sharedIdentityWindow?.unavailable?.(userId) : null;
   if (blocked) return Promise.reject(blocked);
-  if (sharedIdentityParked(userId)) return operation();
+  if (sharedIdentityBackground(userId)) return operation();
   const previous = identityTransitions.get(userId);
   if (previous?.action === action && Object.is(previous.coalesceKey, coalesceKey)) return previous.promise;
   const promise = (async () => {
@@ -3715,17 +3687,6 @@ function transitionIdentity(userId, action, operation, { coalesceKey = null } = 
   return promise;
 }
 
-function identityInputBusy(_userId, session) {
-  // Only wedged input counts: a settling lock means timed-out browser work is
-  // still running past its budget. A merely active lock is ordinary work (a
-  // snapshot or evaluate, often on a sibling tab); treating it as wedged
-  // would send identity open down the epoch-aborting native-only rescue and
-  // degrade it to targetUnconfirmed. The normal open path still falls back
-  // to that rescue if it actually times out.
-  return Boolean(session && [...session.tabGroups.values()].some(group =>
-    [...group.keys()].some(tabId => tabLocks.get(tabId)?.settling)));
-}
-
 function identityBusy(userId, session) {
   if (typeof sharedIdentityWindow !== 'undefined' && sharedIdentityWindow?.unavailable?.(userId)) return true;
   return Boolean(
@@ -3741,14 +3702,14 @@ function identityBusy(userId, session) {
 
 async function releaseIdentity(userId, { headedOnly = false, all = false, tabId = null, keepHumanControlled = false } = {}) {
   let session = sessions.get(userId);
-  if (!session && sharedParkDisplay && !sessionCreations.has(userId)) return { ok: true, released: false };
   const deadline = Date.now() + 3000;
   while (!session && sessionCreations.has(userId) && Date.now() < deadline) {
     await new Promise(resolve => setTimeout(resolve, Math.min(25, deadline - Date.now())));
     session = sessions.get(userId);
   }
   if (!session && sessionCreations.has(userId)) return { busy: true };
-  // Creation may have completed while release was waiting. Select parking from
+  if (!session) return { ok: true, released: false };
+  // Creation may have completed while release was waiting. Select background
   // the resulting session, never fall through to legacy context destruction.
   if (session?.visibility) {
     const page = tabId == null ? undefined : findTab(session, tabId)?.tabState.page;
@@ -3760,7 +3721,7 @@ async function releaseIdentity(userId, { headedOnly = false, all = false, tabId 
     try { return { ok: true, released: await session.visibility.release(keep.length ? { all, page, keep } : { all, page }) }; }
     finally { session.headed = session.visibility.isVisible?.() ?? session.visibility.visible.size > 0; }
   }
-  if (!session || (headedOnly && !session.headed)) return { ok: true, released: false };
+  if (headedOnly && !session.headed) return { ok: true, released: false };
   while (identityBusy(userId, session) && Date.now() < deadline) {
     await new Promise(resolve => setTimeout(resolve, Math.min(25, deadline - Date.now())));
     session = sessions.get(userId);
@@ -3768,7 +3729,7 @@ async function releaseIdentity(userId, { headedOnly = false, all = false, tabId 
   }
   if (identityBusy(userId, session)) return { busy: true };
   if (!all && session.context.pages().some(page => !page.isClosed?.()))
-    throw Object.assign(new Error('Without a parking display release would close the whole identity and discard live tab state; close its tabs first or explicitly accept with all: true'), { statusCode: 409, code: 'context_close_required' });
+    throw Object.assign(new Error('Releasing this identity would close the whole context and discard live tab state; close its tabs first or explicitly accept with all: true'), { statusCode: 409, code: 'context_close_required' });
   const recent = session.lastUsedPage && !session.lastUsedPage.isClosed?.() && !isQuarantinedPage(session.lastUsedPage)
     ? session.lastUsedPage
     : [...session.tabGroups.values()].flatMap(group => [...group.values()])
@@ -3843,8 +3804,7 @@ sharedIdentityWindow = createSharedIdentityWindowOpener({
   closeSession,
   registerPage: registerSharedIdentityPage,
   isBusy: identityBusy,
-  isInputBusy: identityInputBusy,
-  parkingEnabled: async () => os.platform() === 'darwin' || Boolean(await refreshSharedParkDisplay()),
+  backgroundVisibilityEnabled: os.platform() === 'darwin',
   transitionTimeoutMs: CONFIG.sharedIdentityOpenTimeoutMs,
 });
 
@@ -3872,7 +3832,7 @@ sharedIdentityWindow = createSharedIdentityWindowOpener({
  *               allowRestart:
  *                 type: boolean
  *                 default: false
- *                 description: Explicitly accept restarting a legacy headless context and discarding every live tab's in-memory state. Has no effect in parking mode.
+ *                 description: Explicitly accept restarting a legacy headless context and discarding every live tab's in-memory state. Has no effect when AppKit-hidden visibility is available.
  *     responses:
  *       200: { description: "Shared identity is visible; app-hidden mode returns visible: true and focused equal to the native active-state readback (false is a successful unhide without activation). restarted is true after a headless transition; restoreFailed is true if bounded URL restoration failed. When wedged input forced the native-only rescue, the response adds targetUnconfirmed: true (app visibility confirmed, not the tab's placement) and operationMayStillBeRunning: true (the wedged input was fenced, not cancelled)." }
  *       404: { description: Identity is not configured for shared mode. }
@@ -3899,7 +3859,7 @@ app.post('/browser/identities/:userId/open', async (req, res) => {
  * /browser/identities/{userId}/focus:
  *   post:
  *     tags: [Browser]
- *     summary: Show a caller's tab window in parking mode; otherwise focus an open named shared identity
+ *     summary: Show a caller's tab window; otherwise focus an open named shared identity
  *     parameters:
  *       - name: userId
  *         in: path
@@ -3914,7 +3874,7 @@ app.post('/browser/identities/:userId/open', async (req, res) => {
  *             properties:
  *               tabId:
  *                 type: string
- *                 description: Caller-owned tab to show in parking mode, as for open.
+ *                 description: Caller-owned tab to show, as for open.
  *     responses:
  *       200: { description: "Window shown; app-hidden mode returns visible: true and focused equal to the native active-state readback, which may be false." }
  *       404: { description: Identity is not configured or is not open. }
@@ -3925,7 +3885,7 @@ app.post('/browser/identities/:userId/focus', async (req, res) => {
   if (!sharedIdentities.owns(userId)) return res.status(404).json({ error: 'Shared identity not configured' });
   if (CONFIG.sharedIdentityHeadlessOnly) return handleRouteError(sharedIdentityHandoffDisabled(), req, res);
   const session = sessions.get(userId);
-  if (session?.visibility || (sharedParkDisplay && !session)) {
+  if (session?.visibility) {
     try {
       const result = await sharedIdentityWindow.openWindow(userId, req.body?.tabId ?? null);
       return res.json(result);
@@ -3943,7 +3903,7 @@ app.post('/browser/identities/:userId/focus', async (req, res) => {
  * /tabs/{tabId}/handoff:
  *   post:
  *     tags: [Browser]
- *     summary: Transfer human or agent control, showing or parking the tab window in parking mode
+ *     summary: Transfer human or agent control, showing or hiding the tab window
  *     parameters:
  *       - name: tabId
  *         in: path
@@ -3960,7 +3920,7 @@ app.post('/browser/identities/:userId/focus', async (req, res) => {
  *               userId: { type: string, description: Shared identity owner. }
  *               handoff: { type: string, enum: [human, agent] }
  *     responses:
- *       200: { description: "Control transferred after the requested show or park completes. In app-hidden mode a human handoff succeeds after confirmed unhide, returns visible: true, and reports focused equal to the native active-state readback (which may be false). When the show used the native-only rescue (wedged input), the response adds targetUnconfirmed: true (app visibility confirmed, not this tab's placement) and operationMayStillBeRunning: true (the wedged input was fenced, not cancelled). If the park on an agent return fails, agent control is still returned and the response adds parked: false and a reason." }
+ *       200: { description: "Control transferred after the requested show or hide completes. In app-hidden mode a human handoff succeeds after confirmed unhide, returns visible: true and reports focused equal to the native active-state readback, which may be false. If hiding on an agent return fails, agent control is still returned and the response adds hidden: false and a reason." }
  *       400: { description: Invalid handoff payload. }
  *       404: { description: Tab not found. }
  *       409: { description: 'Tab is not a shared identity tab, is no longer available, or native handoff is unavailable (code handoff_unavailable, retryable false; no control transfer).' }
@@ -3978,9 +3938,6 @@ app.post('/tabs/:tabId/handoff', async (req, res) => {
   try {
     if (handoff === 'human' && CONFIG.sharedIdentityHeadlessOnly) throw sharedIdentityHandoffDisabled();
     const nativeRescue = handoff === 'human' && session.visibility?.capability?.().mode === 'app-hidden';
-    // AppKit rescue skips the engine input lock only when that lock is held by
-    // wedged or settling work. An idle tab still serializes through the lock,
-    // so a concurrent agent handoff cannot be overwritten by a later human one.
     const busyLock = tabLocks.get(req.params.tabId);
     const bypassLock = nativeRescue && Boolean(busyLock?.active || busyLock?.settling);
     const perform = async () => {

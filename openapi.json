@@ -112,7 +112,7 @@
                 "properties": {
                   "tabId": {
                     "type": "string",
-                    "description": "Release only this tab's window; unknown IDs return 404 in parking mode. Without parking, live-tab release is refused unless all is true."
+                    "description": "Release only this tab's window; live-tab release is refused unless the identity can stay open or all is true."
                   },
                   "all": {
                     "type": "boolean",
@@ -160,7 +160,7 @@
             "description": "Shared identity is not configured."
           },
           "409": {
-            "description": "Identity is busy, or context_close_required because no parking display can preserve live tabs."
+            "description": "Identity is busy, or context_close_required because closing would discard live tab state."
           },
           "500": {
             "description": "Cookie snapshot or checkpoint/close failed."
@@ -332,21 +332,16 @@
                     },
                     "visibility": {
                       "type": "object",
-                      "description": "Parking capability independent of liveness. Existing legacy headless contexts require an explicitly accepted restart before show.",
+                      "description": "App-hidden handoff capability independent of liveness. Existing legacy headless contexts require an explicitly accepted restart before show.",
                       "properties": {
                         "mode": {
                           "type": "string",
                           "enum": [
-                            "parking",
                             "app-hidden",
-                            "unavailable",
                             "disabled",
                             "unsupported",
                             "unconfigured"
                           ]
-                        },
-                        "parking": {
-                          "type": "boolean"
                         },
                         "sameContextSessions": {
                           "type": "integer"
@@ -586,7 +581,7 @@
                   "allowRestart": {
                     "type": "boolean",
                     "default": false,
-                    "description": "Explicitly accept restarting a legacy headless context and discarding every live tab's in-memory state. Has no effect in parking mode."
+                    "description": "Explicitly accept restarting a legacy headless context and discarding every live tab's in-memory state. Has no effect when AppKit-hidden visibility is available."
                   }
                 }
               }
@@ -614,7 +609,7 @@
         "tags": [
           "Browser"
         ],
-        "summary": "Show a caller's tab window in parking mode; otherwise focus an open named shared identity",
+        "summary": "Show a caller's tab window; otherwise focus an open named shared identity",
         "parameters": [
           {
             "name": "userId",
@@ -634,7 +629,7 @@
                 "properties": {
                   "tabId": {
                     "type": "string",
-                    "description": "Caller-owned tab to show in parking mode, as for open."
+                    "description": "Caller-owned tab to show, as for open."
                   }
                 }
               }
@@ -659,7 +654,7 @@
         "tags": [
           "Browser"
         ],
-        "summary": "Transfer human or agent control, showing or parking the tab window in parking mode",
+        "summary": "Transfer human or agent control, showing or hiding the tab window",
         "parameters": [
           {
             "name": "tabId",
@@ -699,7 +694,7 @@
         },
         "responses": {
           "200": {
-            "description": "Control transferred after the requested show or park completes. In app-hidden mode a human handoff succeeds after confirmed unhide, returns visible: true, and reports focused equal to the native active-state readback (which may be false). When the show used the native-only rescue (wedged input), the response adds targetUnconfirmed: true (app visibility confirmed, not this tab's placement) and operationMayStillBeRunning: true (the wedged input was fenced, not cancelled). If the park on an agent return fails, agent control is still returned and the response adds parked: false and a reason."
+            "description": "Control transferred after the requested show or hide completes. In app-hidden mode a human handoff succeeds after confirmed unhide, returns visible: true and reports focused equal to the native active-state readback, which may be false. If hiding on an agent return fails, agent control is still returned and the response adds hidden: false and a reason."
           },
           "400": {
             "description": "Invalid handoff payload."

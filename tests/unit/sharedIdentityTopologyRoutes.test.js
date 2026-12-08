@@ -71,58 +71,32 @@ test.each([false, true])('open propagates explicit restart acceptance (%s) witho
   expect(transitionIdentity.mock.calls[0][3]).toEqual({ coalesceKey: JSON.stringify(['A', allowRestart]) });
 });
 
-test.each([null, { park: {}, main: {} }])('health separates current parking capability from liveness (display=%j)', async sharedParkDisplay => {
-  const updateDisplay = jest.fn(), refreshSharedParkDisplay = jest.fn();
-  const handoffUnavailable = sharedParkDisplay ? undefined
-    : { code: 'handoff_unavailable', stage: 'prepare', cause: 'display query failed', relaunchRequired: true };
-  const controller = { updateDisplay, visible: new Map(), capability: () => ({ sameContextHandoff: Boolean(sharedParkDisplay), failedWindows: 2, handoffUnavailable }) };
-  const sessions = new Map([['parked', { visibility: controller }], ['legacy', { sharedIdentity: true, headed: false }]]);
+test('health reports AppKit-hidden capability independently of liveness', async () => {
+  const controller = { visible: new Map(), capability: () => ({ sameContextHandoff: true, failedWindows: 0 }) };
+  const sessions = new Map([['hidden', { visibility: controller }], ['legacy', { sharedIdentity: true, headed: false }]]);
   const handler = route('get', '/health', {
-    CONFIG: { sharedIdentityNames: ['identity'], parkDisplay: 'DeskPad' }, refreshSharedParkDisplay, sharedParkDisplay,
+    CONFIG: { sharedIdentityNames: ['identity'] },
     sessions, os: { platform: () => 'darwin' }, healthState: { isRecovering: false }, browser: null,
     process, _lastBrowserStopReason: null, getTotalTabCount: () => 2, userNavHealth: new Map(), FLY_MACHINE_ID: null,
   });
   const res = response(); await handler({}, res);
   expect(res.status).not.toHaveBeenCalled();
   expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ ok: true, visibility: {
-    mode: sharedParkDisplay ? 'parking' : 'app-hidden', parking: Boolean(sharedParkDisplay),
-    sameContextSessions: sharedParkDisplay ? 1 : 0, restartRequiredSessions: 1, failedWindows: 2,
-    handoffUnavailable: handoffUnavailable ? [{ code: 'handoff_unavailable', stage: 'prepare', relaunchRequired: true }] : [],
+    mode: 'app-hidden',
+    sameContextSessions: 1, restartRequiredSessions: 1, failedWindows: 0,
+    handoffUnavailable: [],
   } }));
-  expect(refreshSharedParkDisplay).toHaveBeenCalledTimes(1);
-  expect(updateDisplay).toHaveBeenCalledWith(sharedParkDisplay);
 });
 
 test('health reports strict headless identity visibility as disabled, not restart-required', async () => {
-  const refreshSharedParkDisplay = jest.fn();
   const handler = route('get', '/health', {
     CONFIG: { sharedIdentityNames: ['identity'], sharedIdentityHeadlessOnly: true },
-    refreshSharedParkDisplay, sharedParkDisplay: null,
     sessions: new Map([['identity', { sharedIdentity: true, headed: false }]]),
     os: { platform: () => 'darwin' }, healthState: { isRecovering: false }, browser: null,
     process, _lastBrowserStopReason: null, getTotalTabCount: () => 1, userNavHealth: new Map(), FLY_MACHINE_ID: null,
   });
   const res = response(); await handler({}, res);
   expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ ok: true, visibility: expect.objectContaining({
-    mode: 'disabled', parking: false, sameContextSessions: 0, restartRequiredSessions: 0,
+    mode: 'disabled', sameContextSessions: 0, restartRequiredSessions: 0,
   }) }));
-});
-
-test('failed topology discovery degrades explicitly rather than throwing during session creation', async () => {
-  const log = jest.fn();
-  const refresh = serverFunction('refreshSharedParkDisplay', { CONFIG: { parkDisplay: 'DeskPad' }, sharedParkDisplay: {}, parkDiscoverySequence: 0, appliedParkDiscovery: 0,
-    findParkDisplay: async () => { throw Error('display discovery timed out'); }, log });
-  await expect(refresh()).resolves.toBe(null);
-  expect(log).toHaveBeenCalledWith('warn', 'park display discovery failed', { error: 'display discovery timed out' });
-});
-
-test('a slow older discovery cannot reinstate disconnected topology over a newer result', async () => {
-  let oldResolve;
-  const findParkDisplay = jest.fn().mockImplementationOnce(() => new Promise(resolve => { oldResolve = resolve; })).mockResolvedValueOnce(null);
-  const refresh = serverFunction('refreshSharedParkDisplay', { CONFIG: { parkDisplay: 'DeskPad' }, sharedParkDisplay: {},
-    parkDiscoverySequence: 0, appliedParkDiscovery: 0, findParkDisplay, log: jest.fn() });
-  const old = refresh();
-  await expect(refresh()).resolves.toBe(null);
-  oldResolve({ park: {}, main: {} });
-  await expect(old).resolves.toBe(null);
 });
