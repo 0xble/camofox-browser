@@ -276,7 +276,7 @@ describe('shared persistent identity lifecycle over HTTP', () => {
     }
     const health = await request('GET', '/health');
     expectOk(health);
-    expect(health.data).toMatchObject({ ok: true, visibility: { mode: hidesApplication ? 'app-hidden' : 'disabled', restartRequiredSessions: hidesApplication ? 0 : 1 } });
+    expect(health.data).toMatchObject({ ok: true, visibility: { mode: hidesApplication ? 'app-hidden' : 'unsupported', restartRequiredSessions: hidesApplication ? 0 : 1 } });
     await request('DELETE', `/sessions/${userId}`);
   }, 90000);
 

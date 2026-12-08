@@ -1,7 +1,7 @@
 import { jest, test, expect } from '@jest/globals';
 import { createDarwinIdentityVisibility } from '../../lib/darwin-identity-visibility.js';
 
-test('keeps later visibility changes behind an in-flight timed-out handoff', async () => {
+test('native rescue and release work while Firefox stalls and reconcile a late focus', async () => {
   let finishBringToFront;
   const bringToFront = jest.fn(() => new Promise(resolve => { finishBringToFront = resolve; }));
   const page = { isClosed: () => false, bringToFront };
@@ -16,11 +16,12 @@ test('keeps later visibility changes behind an in-flight timed-out handoff', asy
 
   const opened = visibility.open(page);
   await expect(opened).rejects.toMatchObject({ code: 'request_timeout' });
-  const released = visibility.release();
-  expect(setHidden).toHaveBeenCalledTimes(1);
+  await expect(visibility.open(page, { nativeOnly: true })).resolves.toMatchObject({ visible: true, targetUnconfirmed: true });
+  await expect(visibility.release()).resolves.toBe(true);
+  expect(bringToFront).toHaveBeenCalledTimes(1);
+  expect(setHidden.mock.calls.at(-1)[1]).toBe(true);
 
   finishBringToFront();
-  await expect(released).resolves.toBe(true);
-  expect(setHidden).toHaveBeenCalledTimes(2);
-  expect(setHidden.mock.calls[1][1]).toBe(true);
+  await new Promise(resolve => setImmediate(resolve));
+  expect(setHidden.mock.calls.map(call => call[1])).toEqual([false, false, true, true]);
 });
