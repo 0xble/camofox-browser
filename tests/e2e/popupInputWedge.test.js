@@ -5,12 +5,13 @@ import { createPluginEvents } from '../../lib/plugins.js';
 import registerHardening from '../../plugins/local-hardening/index.js';
 
 // Juggler serializes native input for the whole browser on one chain and,
-// through beta.41, waits for TabSwitchDone before each slot's budget starts.
-// Any popup whose content process stalls that switch, whether busy script or
-// Slack's ssb/redirect handing its URL to a desktop app, leaves the wait
-// pending forever when it is closed mid-switch. Mouse input in every other
-// page then times out and abandoned-tab recovery destroys those tabs.
-// Keyboard input does not take this path.
+// through beta.41, waited for TabSwitchDone before each slot's budget started.
+// Any popup whose content process stalled that switch, whether busy script or
+// Slack's ssb/redirect handing its URL to a desktop app, left the wait pending
+// forever when it was closed mid-switch, and mouse input in every other page
+// then timed out. daijro/camoufox#1093 fixed that in v159.0-beta.43, so this
+// suite is the regression proof that a popup closed mid-switch no longer wedges
+// mouse input. Keyboard input never took this path.
 
 const BOUND_MS = 12000;
 const BUSY_MS = 20000;
@@ -93,9 +94,9 @@ async function popupClose({ popupPage, hardened = false, settleFirst = false }) 
   }
 }
 
-test('closing a popup mid tab switch wedges mouse input for every page on the pinned engine', async () => {
-  // Keyboard input is the control: it does not wait on the switch.
-  expect(await popupClose({ popupPage: 'busy' })).toEqual({ keyboard: 'ok', mouse: 'timeout' });
+test('closing a popup mid tab switch leaves mouse input working', async () => {
+  // Keyboard input is the control: it never waited on the switch.
+  expect(await popupClose({ popupPage: 'busy' })).toEqual({ keyboard: 'ok', mouse: 'ok' });
 }, 90000);
 
 test('closing the popup after its input settles leaves mouse input working', async () => {

@@ -47,7 +47,7 @@ describe('launch compatibility source contract', () => {
   test('does not gate browser launch on a Google probe', () => {
     const launchBrowser = sourceBetween(
       'async function launchBrowserInstance()',
-      'async function ensureBrowser()'
+      'async function ensureBrowser('
     );
 
     expect(launchBrowser).not.toContain('probeGoogleSearch');

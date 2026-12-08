@@ -80,11 +80,12 @@ async function fixture({ freshContext = false } = {}) {
     } },
     getSession: async () => { sessions.set('owner', freshSession); return freshSession; },
     releasePageLease: (_session, lease) => releasedLeases.push(lease),
+    attachNavigationResponseTracker() {}, latestAgentTabId: () => null,
   };
   vm.runInNewContext(sourceBetween('class TabLock {', 'function findTabOwner(tabId)') + '\n' +
     ['findTab', 'findTabOwner', 'handleTimedOutTab', 'safePageClose', 'destroyUnresponsiveTab',
       'withUserLimit', 'createTabState', 'tabNotFoundResponse', 'releaseTabId', 'isProxyError',
-      'closeSession', 'clearSessionLocks'].map(serverFunction).join('\n') + '\n' +
+      'closeSession', 'clearSessionLocks', 'deregisterClosedTab', 'dropEmptyTabGroup'].map(serverFunction).join('\n') + '\n' +
     sourceBetween('async function closeSessionNow(', '\nasync function closeAllSessions(') +
     ';globalThis.run = withTabLock; globalThis.locks = tabLocks;', box);
   const registry = createPageRegistry({

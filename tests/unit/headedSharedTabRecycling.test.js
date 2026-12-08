@@ -73,6 +73,7 @@ function fixture({ legacy = false, global = false, headed = true } = {}) {
     safeError: err => err.message, StaleRefsError: class extends Error {}, sentryCaptureException: () => {},
     hashIdentifier: () => null, actionFromReq: () => 'create',
     Date: class extends Date { static now() { return NOW; } }, URL,
+    cgroupMemory: () => null, memoryCapResponse: (res) => res.status(503).json({ code: 'memory_cap' }),
   };
   for (const [name, async] of [['sharedTabClosable', false], ['closeSharedTab', true], ['recycleIdleSharedTab', true],
     ['tabLimitError', false], ['sendError', false], ['sharedSessionExpiryEligible', false], ['cleanIdleSharedSessions', true]]) {

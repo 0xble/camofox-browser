@@ -1937,6 +1937,7 @@ function normalizeUserId(userId) {
 }
 
 const sessionCreations = new Map();
+const sessionTeardowns = new Map();
 const sharedIdentityLastUrls = new Map();
 
 function clearSessionLocks(session, { preserveTabIds = new Set() } = {}) {
@@ -1972,11 +1973,23 @@ function closeSession(userId, session, options = {}) {
   // runs once while the context is alive instead of once more after close.
   // Terminal authority supersedes only cancellable preparation, never a close
   // already issued to the context. The old transition is fenced by the marker.
+  let promise;
   if (session?.sharedIdentity && terminalClose && hasSessionClose(session) && !session._destructiveCloseStarted) {
     session._terminalClose = true;
-    return closeSessionNow(userId, session, options);
+    promise = closeSessionNow(userId, session, options);
+  } else {
+    promise = closeSessionOnce(session, () => closeSessionNow(userId, session, options));
   }
-  return closeSessionOnce(session, () => closeSessionNow(userId, session, options));
+  if (!session || session.sharedIdentity) return promise;
+  const teardowns = sessionTeardowns.get(key) ?? new Set();
+  sessionTeardowns.set(key, teardowns);
+  teardowns.add(promise);
+  const release = () => {
+    teardowns.delete(promise);
+    if (!teardowns.size && sessionTeardowns.get(key) === teardowns) sessionTeardowns.delete(key);
+  };
+  promise.then(release, release);
+  return promise;
 }
 
 async function closeSessionNow(userId, session, {
@@ -2186,6 +2199,11 @@ async function getSession(userId, { trace = false, headed = false, parkedOpen = 
   if (sharedIdentities.closings.has(key)) {
     throw Object.assign(new Error('identity busy'), { statusCode: 409 });
   }
+  const teardowns = sessionTeardowns.get(key);
+  if (teardowns?.size) {
+    await Promise.allSettled(teardowns);
+    transitionCheck();
+  }
   let session = sessions.get(key);
   
   // Check if existing session's context is still alive
@@ -2217,7 +2235,10 @@ async function getSession(userId, { trace = false, headed = false, parkedOpen = 
       // A teardown may have started between the check above and here; wait it
       // out and reuse a live replacement if one appeared.
       const inflightTeardown = sessionTeardowns.get(key);
-      if (inflightTeardown) await inflightTeardown.promise.catch(() => {});
+      if (inflightTeardown?.size) {
+        await Promise.allSettled(inflightTeardown);
+        transitionCheck();
+      }
       const replacement = sessions.get(key);
       if (replacement && !replacement._closing) return replacement;
       if (sessions.size >= MAX_SESSIONS) {
@@ -2682,14 +2703,19 @@ async function recycleOldestTab(session, reqId, userId, sessionKey) {
   let oldestGroup = null;
   let oldestGroupKey = null;
   let oldestTabId = null;
-  const group = session.tabGroups.get(sessionKey);
-  if (!group) return null;
-  for (const [tid, ts] of group) {
-    if (!oldestTab || ts.toolCalls < oldestTab.toolCalls) {
-      oldestTab = ts;
-      oldestGroup = group;
-      oldestGroupKey = sessionKey;
-      oldestTabId = tid;
+  // Upstream scopes recycling to one session key. Callers that do not name a
+  // group still recycle across all of the session's groups.
+  const candidates = sessionKey ? [[sessionKey, session.tabGroups.get(sessionKey)]]
+    : [...session.tabGroups];
+  for (const [gKey, group] of candidates) {
+    if (!group) continue;
+    for (const [tid, ts] of group) {
+      if (!oldestTab || ts.toolCalls < oldestTab.toolCalls) {
+        oldestTab = ts;
+        oldestGroup = group;
+        oldestGroupKey = gKey;
+        oldestTabId = tid;
+      }
     }
   }
   if (!oldestTab) return null;
@@ -4823,6 +4849,7 @@ app.post('/tabs', async (req, res) => {
     // At the cap the new page times out and recovery destroys every tab of this userId; refuse first.
     const mem = cgroupMemory();
     if (mem?.atCap) return memoryCapResponse(res, mem);
+    const tabCreateKey = normalizeUserId(userId);
     const result = await withRequestDeadline(async signal => {
       let activeTab;
       signal.addEventListener('abort', () => {
@@ -4847,7 +4874,7 @@ app.post('/tabs', async (req, res) => {
         stage = 'recycle';
         const recycled = session.sharedIdentity
           ? await recycleIdleSharedTab(session, req.reqId, userId)
-          : await recycleOldestTab(session, req.reqId, userId);
+          : await recycleOldestTab(session, req.reqId, userId, resolvedSessionKey);
         signal.throwIfAborted();
         if (!recycled) {
           throw tabLimitError(session);
@@ -4871,11 +4898,7 @@ app.post('/tabs', async (req, res) => {
       activeTab = { session, tabId };
       releasePageLease(session, lease);
       refreshActiveTabsGauge();
-      if (abandoned) {
-        // The route deadline passed during session or page creation.
-        await discardCreatedTab();
-        throw new Error('tab create abandoned after the route deadline');
-      }
+      signal.throwIfAborted();
 
       if (url) {
         stage = 'navigate';
@@ -4949,7 +4972,18 @@ app.post('/tabs', async (req, res) => {
         httpStatus: tabState.lastNavigationHttpStatus,
         navigationOk: tabState.lastNavigationHttpStatus === null || tabState.lastNavigationHttpStatus < 400,
       };
-    }, requestTimeoutMs(), 'tab create');
+    }, tabCreateRequestTimeoutMs(), 'tab create', {
+      // Extend the same operation before aborting its continuations, and only
+      // while this request is still waiting on a coalesced session build.
+      extendWhile: () => {
+        if (stage !== 'session' || !sessionCreations.has(tabCreateKey)) return false;
+        log('info', 'tab create deadline extended: cold build in flight', {
+          reqId: req.reqId, userId: tabCreateKey, extensionMs: TAB_CREATE_BUILD_EXTENSION_MS,
+        });
+        return true;
+      },
+      extensionMs: TAB_CREATE_BUILD_EXTENSION_MS,
+    });
 
     res.json(result);
   } catch (err) {
@@ -4957,6 +4991,15 @@ app.post('/tabs', async (req, res) => {
       reqId: req.reqId, error: err.message, stage, elapsedMs: Date.now() - startedAt,
       sessionExisted,
     });
+    const mem = isTimeoutError(err) && err.code !== 'new_page_timeout' ? cgroupMemory() : null;
+    if (mem?.nearCap) return memoryCapResponse(res, mem);
+    if (isTabCreateDeadlineTimeout(err)) {
+      res.set('Retry-After', '5');
+      return res.status(503).json({
+        error: 'Browser is warming up, retry shortly',
+        code: 'tab_create_warming', retryable: true, recovery: 'retry',
+      });
+    }
     // SSL certificate errors on initial navigation — non-retriable
     const isSslError = err.message && (
       err.message.includes('SEC_ERROR') ||
@@ -9194,6 +9237,9 @@ setInterval(async () => {
   if (_memPressureInFlight) return;
   try {
     if (!browser) return;
+    // A pending context acquisition owns the browser until it publishes or
+    // fails; reclaiming underneath it strands that caller (CAMOFOX-006).
+    if (sessionCreations.size > 0) return;
     if (_lastBrowserRestartAt && (Date.now() - _lastBrowserRestartAt) < MEM_PRESSURE_RESTART_COOLDOWN_MS) return;
     const idle = sessions.size === 0;
     const mem = process.memoryUsage();
@@ -9432,7 +9478,7 @@ app.post('/tabs/open', async (req, res) => {
     if (totalTabs >= MAX_TABS_PER_SESSION || getTotalTabCount() >= MAX_TABS_GLOBAL) {
       const recycled = session.sharedIdentity
         ? await recycleIdleSharedTab(session, req.reqId, userId)
-        : await recycleOldestTab(session, req.reqId, userId);
+        : await recycleOldestTab(session, req.reqId, userId, listItemId);
       if (!recycled) throw tabLimitError(session);
     }
     

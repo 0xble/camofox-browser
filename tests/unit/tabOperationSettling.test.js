@@ -46,6 +46,7 @@ function fixture() {
     TAB_LOCK_TIMEOUT_MS: 1000, HANDLER_TIMEOUT_MS: 10, ABANDONED_TAB_TIMEOUT_MS: 1000,
     findTabOwner: id => owners.get(id), isTabLockQueueTimeout: () => false,
     handleTimedOutTab: jest.fn(async () => ({ destroyed: false })),
+    latestAgentTabId: () => null,
   };
   vm.runInNewContext(sliceBetweenMarkers(source, 'class TabLock {', 'function findTabOwner(tabId)', { uniqueEnd: true }) +
     ';globalThis.run = withTabLock; globalThis.timeout = withTimeout; globalThis.human = humanControlledTabs; globalThis.locks = tabLocks;', box);

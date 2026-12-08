@@ -51,11 +51,12 @@ async function fixture(sharedIdentity, visibility = false) {
   };
   const box = {
     acquirePageLease, releasePageLease, setLeasedPage,
-    sessions, normalizeUserId: id => id, sessionCreations: new Map(), sessionLifecycleGeneration: 0,
+    sessions, normalizeUserId: id => id, sessionCreations: new Map(), sessionTeardowns: new Map(), sessionLifecycleGeneration: 0,
     sharedIdentities: { owns: () => sharedIdentity, open: async () => context, closings: new Set(), failedClosures: new Set() },
     ensureBrowser: async () => ({ newContext: async () => context }),
     coalesceInflight: (_map, _key, operation) => operation(), MAX_SESSIONS: 10, FLY_MACHINE_ID: null,
     CONFIG: {}, proxyPool: null, browserLaunchProxy: null, sharedIdentityLastUrls: new Map(),
+    cgroupMemory: () => null, memoryCapResponse: () => {},
     contextIdentityOptions: () => ({}), trackContextTracing() {},
     pluginEvents: { emit(event, payload) { if (event === 'tab:created') created.push(payload); }, emitAsync: async () => {} },
     registerSharedIdentityPage: registry.registerSharedIdentityPage,
