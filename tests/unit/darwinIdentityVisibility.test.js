@@ -15,13 +15,14 @@ test('native rescue and release work while Firefox stalls and reconcile a late f
   });
 
   const opened = visibility.open(page);
-  await expect(opened).rejects.toMatchObject({ code: 'request_timeout' });
+  await expect(opened).resolves.toMatchObject({ visible: true, focused: false, targetUnconfirmed: true });
   await expect(visibility.open(page, { nativeOnly: true })).resolves.toMatchObject({ visible: true, targetUnconfirmed: true });
+  await expect(visibility.newPage({ newPage: async () => page })).resolves.toBe(page);
   await expect(visibility.release()).resolves.toBe(true);
   expect(bringToFront).toHaveBeenCalledTimes(1);
   expect(setHidden.mock.calls.at(-1)[1]).toBe(true);
 
   finishBringToFront();
   await new Promise(resolve => setImmediate(resolve));
-  expect(setHidden.mock.calls.map(call => call[1])).toEqual([false, false, true, true]);
+  expect(setHidden.mock.calls.map(call => call[1])).toEqual([false, false, false, true, true]);
 });
