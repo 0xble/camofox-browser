@@ -230,7 +230,7 @@ const identityTransitions = new Map();
  * /browser/identities/{userId}/release:
  *   post:
  *     tags: [Browser]
- *     summary: Park a caller's tab window (latest handoff if omitted), or checkpoint and release without a park display
+ *     summary: Hide a caller's identity application (latest handoff if omitted), or checkpoint and release the identity
  *     security:
  *       - BearerAuth: []
  *     parameters:
@@ -3717,7 +3717,7 @@ async function releaseIdentity(userId, { headedOnly = false, all = false, tabId 
     // Idle release must not move a person's checkout or auth window mid-flow.
     const keep = (keepHumanControlled || session.visibility.capability?.().scope === 'identity') ? [...session.tabGroups.values()].flatMap(group => [...group])
       .filter(([id, tab]) => humanControlledTabs.has(id) && tab.page && !tab.page.isClosed?.() && !isQuarantinedPage(tab.page)).map(([, tab]) => tab.page) : [];
-    // Recompute even after a failed park so idle reaping reflects the windows still shown.
+    // Recompute even after a failed hide so idle reaping reflects the windows still shown.
     try { return { ok: true, released: await session.visibility.release(keep.length ? { all, page, keep } : { all, page }) }; }
     finally { session.headed = session.visibility.isVisible?.() ?? session.visibility.visible.size > 0; }
   }
@@ -3788,7 +3788,7 @@ async function cleanIdleSharedSessions() {
     try { await original.visibility?.refresh?.(); } catch { continue; }
     if (original.headed || (original.visibility?.isVisible?.() ?? original.visibility?.visible.size)) continue;
     if (sharedSessionExpiryEligible(key, original)) {
-      // Parking hides live windows. Expiry must checkpoint and close the context.
+      // App-hidden expiry must checkpoint and close the context.
       await closeSession(key, original, { reason: 'hidden_idle' }).catch(err => {
         log('warn', 'hidden idle session close failed', { userId: key, error: err.message });
       });
@@ -3813,7 +3813,7 @@ sharedIdentityWindow = createSharedIdentityWindowOpener({
  * /browser/identities/{userId}/open:
  *   post:
  *     tags: [Browser]
- *     summary: Show the caller's shared identity window (preserving live tabs when a park display exists)
+ *     summary: Show the caller's shared identity window while preserving live tabs
  *     parameters:
  *       - name: userId
  *         in: path

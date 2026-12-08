@@ -87,7 +87,7 @@
         "tags": [
           "Browser"
         ],
-        "summary": "Park a caller's tab window (latest handoff if omitted), or checkpoint and release without a park display",
+        "summary": "Hide a caller's identity application (latest handoff if omitted), or checkpoint and release the identity",
         "security": [
           {
             "BearerAuth": []
@@ -556,7 +556,7 @@
         "tags": [
           "Browser"
         ],
-        "summary": "Show the caller's shared identity window (preserving live tabs when a park display exists)",
+        "summary": "Show the caller's shared identity window while preserving live tabs",
         "parameters": [
           {
             "name": "userId",

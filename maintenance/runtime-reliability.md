@@ -88,14 +88,9 @@ regression passes against the same failure mode, then retire the local repair.
   The most recent tab, visible/handed-off windows, unknown visibility, active
   or queued locks, creation leases and downloads remain protected. Visibility,
   activity and transition fences are rechecked after asynchronous native reads.
-  Parking refresh resolves the current Firefox window and reads its already
-  bound native number; it never binds, moves or resizes a window. Managed
-  popups are located against their classification-hidden window at
-  registration (bounded, fire-and-forget), with one bounded, per-page-deduped
-  locate retry inside cleanup; a hung evaluate, timeout or ambiguity fails
-  closed for that page only. Unbound,
-  missing, ambiguous or non-hidden native geometry fails closed.
-  Managed popups use the same task registry and safety checks as their opener;
+  App-hidden refresh reads native application visibility and never binds, moves
+  or resizes a window. Managed popups use the same task registry and safety
+  checks as their opener. Unknown visibility fails closed for cleanup;
   background page events and passive tab lists do not renew agent activity.
   Visible-window release still uses the independent desktop HID policy.
 - **Root cause:** both shared cleanup paths required 30 minutes of system-wide
@@ -170,7 +165,7 @@ Retirement/reselection audit inventory:
 | Shutdown/restart/disconnect/admin stop | Fence old preparation; bound cookies/close; still attempt all contexts and browser finalization. |
 | Session publication/pending URL restoration | Fence before publication; preserve pending URL on failure; filter retired blank pages. |
 | Registry replacement and popup adoption | Both registration entrypoints reject quarantine; replacement retires outgoing object; old-context events cannot adopt it. |
-| Parked/legacy/app-hidden acquisition | Filter requested/last-used/context selections and recheck after asynchronous focus/visibility. |
+| Legacy/app-hidden acquisition | Filter requested/last-used/context selections and recheck after asynchronous focus/visibility. |
 | Manager focus and native visibility | Reject quarantine before focusing/showing, including retirement while queued. |
 | Human/agent handoff and release restoration | Reject retired target; filter protected/last-used/fallback selections. |
 | Launch/fallback/browser self-test | Only unpublished contexts; unconfirmed launch close retains profile ownership and blocks relaunch. |
