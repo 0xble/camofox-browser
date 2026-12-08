@@ -36,4 +36,20 @@ describe('local-hardening plugin', () => {
       'existing.preference': true,
     });
   });
+
+  test('never hands external-scheme links to a desktop app', () => {
+    const events = createPluginEvents();
+    register({}, { events, log: jest.fn() });
+    const options = { firefoxUserPrefs: {} };
+
+    events.emit('browser:launching', { options });
+
+    expect(options.firefoxUserPrefs).toMatchObject({
+      'network.protocol-handler.external-default': false,
+      'network.protocol-handler.external.mailto': false,
+    });
+    // Prompt bypasses would let any scheme still enabled launch silently.
+    expect(options.firefoxUserPrefs).not.toHaveProperty('network.protocol-handler.warn-external-default');
+    expect(options.firefoxUserPrefs).not.toHaveProperty('security.external_protocol_requires_permission');
+  });
 });

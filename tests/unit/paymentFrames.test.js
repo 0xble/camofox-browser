@@ -25,12 +25,17 @@ describe('payment-frame evaluate transport (synthetic cross-origin Camoufox fixt
   beforeAll(async () => {
     processor = createServer((req, res) => {
       res.setHeader('Content-Type', 'text/html');
+      // A processor shell that nests its own card frame, like Google Payments' embedded billing.
+      if (req.url === '/shell') return res.end(`<iframe id="inner" src="/field"></iframe>`);
       res.end(`<input autocomplete="cc-number" id="card"><script>window.fixture = true</script>`);
     });
     processorOrigin = await listen(processor);
     merchant = createServer((req, res) => {
       res.setHeader('Content-Type', 'text/html');
       if (req.url === '/nested') return res.end(`<iframe src="${processorOrigin}/field"></iframe>`);
+      if (req.url === '/processor-shell') return res.end(`<input id="merchant"><iframe id="shell" src="${processorOrigin}/shell"></iframe>`);
+      // Sandbox flags pass to the inner frame, whose own element has no sandbox attribute.
+      if (req.url === '/sandboxed-shell') return res.end(`<input id="merchant"><iframe sandbox="allow-scripts allow-same-origin" src="${processorOrigin}/shell"></iframe><iframe sandbox="allow-scripts" src="${processorOrigin}/shell"></iframe>`);
       res.end(`<input id="merchant"><iframe id="direct" src="${processorOrigin}/field"></iframe><iframe id="nested" src="/nested"></iframe><iframe id="unapproved" src="http://localhost:${processor.address().port}/field"></iframe><iframe sandbox="allow-scripts" src="${processorOrigin}/field"></iframe>`);
     });
     merchantOrigin = await listen(merchant);
@@ -100,6 +105,30 @@ describe('payment-frame evaluate transport (synthetic cross-origin Camoufox fixt
     expect((await evaluate(found[0])).result).toBe('synthetic-vault-fixture');
     expect(await page.locator('#merchant').inputValue()).toBe('');
     expect(captured).toEqual([]);
+  });
+
+  test('processor frames nested only inside processor frames are discovered and stay document-bound', async () => {
+    await page.goto(`${merchantOrigin}/processor-shell`);
+    await page.frames().find(frame => frame.url() === `${processorOrigin}/field`).waitForSelector('#card');
+    const found = await discover();
+    expect(found.map(frame => frame.origin)).toEqual([processorOrigin, processorOrigin]);
+    const results = await Promise.all(found.map(binding => evaluate(binding, { expression: 'document.querySelector("#card") ? "card" : "shell"' })));
+    expect(results.map(reply => reply.result).sort()).toEqual(['card', 'shell']);
+    const inner = found[results.findIndex(reply => reply.result === 'card')];
+    await page.frames().find(frame => frame.url() === `${processorOrigin}/shell`).goto(`${processorOrigin}/field`);
+    expect((await evaluate(inner)).status).toBe(409);
+  });
+
+  test('frames under a sandboxed processor shell are never discovered', async () => {
+    await page.goto(`${merchantOrigin}/sandboxed-shell`);
+    await Promise.all(page.frames().filter(frame => frame.url() === `${processorOrigin}/field`).map(frame => frame.waitForSelector('#card')));
+    expect(page.frames().filter(frame => frame.url() === `${processorOrigin}/field`)).toHaveLength(2);
+    expect(await discover()).toEqual([]);
+  });
+
+  test('production allowlist names the Vantiv eProtect and Google Payments processors', async () => {
+    const { PAYMENT_FRAME_ORIGINS } = await import('../../lib/payment-frames.js');
+    expect(PAYMENT_FRAME_ORIGINS).toEqual(expect.arrayContaining(['https://request.eprotect.vantivcnp.com', 'https://payments.google.com']));
   });
 
   test('unmodified production allowlist rejects localhost even if request invents an allowlist', async () => {

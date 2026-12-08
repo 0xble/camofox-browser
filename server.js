@@ -16,6 +16,7 @@ import { createFlyHelpers } from './lib/fly.js';
 import { withRequestDeadline } from './lib/request-deadline.js';
 import { createEvaluateOperation } from './lib/evaluate-operation.js';
 import { trackContextTracing } from './lib/context-tracing.js';
+import { createProtectedType } from './lib/protected-type.js';
 import { createPluginEvents, loadPlugins, typeEventPayload } from './lib/plugins.js';
 import { requireAuth, accessKeyMiddleware, timingSafeCompare as _timingSafeCompare, isLoopbackAddress as _isLoopbackAddress } from './lib/auth.js';
 import { sharedIdentityMetadata } from './lib/shared-identity-metadata.js';
@@ -54,7 +55,7 @@ import { actionFromReq, classifyError } from './lib/request-utils.js';
 import { cleanupOrphanedTempFiles, cleanupStaleFirefoxProfiles, removeXvfbDisplayFiles } from './lib/tmp-cleanup.js';
 import { coalesceInflight } from './lib/inflight.js';
 import { INTERACTIVE_ROLES } from './lib/interactive-roles.js';
-import { selectOption } from './lib/select-option.js';
+import { isNativeSelect, selectOption } from './lib/select-option.js';
 import { visibleSelectorCandidate } from './lib/visible-selector.js';
 import { normalizeBrowserKey } from './lib/browser-key.js';
 import { createPageWithSessionRecovery } from './lib/new-page-recovery.js';
@@ -72,7 +73,7 @@ import { createSharedIdentityIdlePolicy } from './lib/shared-identity-idle.js';
 import { createProfileCleanupGuard, isEligibleForAutomaticCleanup } from './lib/cleanup-policy.js';
 import { closeSessionOnce, hasSessionClose, teardownEphemeralSession, reapAbandonedContexts, settleWithin, SESSION_CLOSE_STEP_TIMEOUT_MS } from './lib/session-close.js';
 import { tabClosable, latestAgentTabId, sweepIdleEphemeralTabs } from './lib/idle-tabs.js';
-import { applySharedTabHandoff, settleHumanReservation } from './lib/shared-tab-handoff.js';
+import { applySharedTabHandoff, settleHumanReservation, humanReservationPending } from './lib/shared-tab-handoff.js';
 import { handleTabTimeout } from './lib/tab-timeout.js';
 import { createVirtualDisplayRegistry } from './lib/plugin-capabilities.js';
 import { killProcessIds } from './lib/browser-processes.js';
@@ -127,6 +128,7 @@ reporter.startWatchdog(30_000, () => {
 // --- Plugin event bus ---
 const pluginEvents = createPluginEvents();
 const evaluateOperation = createEvaluateOperation({ events: pluginEvents });
+const protectedType = createProtectedType();
 
 // --- Shared auth middleware ---
 const authMiddleware = () => requireAuth(CONFIG);
@@ -397,6 +399,12 @@ async function assertLocatorFillable(locator) {
 }
 
 async function fillLocator(locator, text) {
+  // A native <select> takes an option, not text. Cross-origin card expiry
+  // selects are reachable only through their frame-bound ref.
+  if (await isNativeSelect(locator)) {
+    await selectOption(locator, text);
+    return;
+  }
   await assertLocatorFillable(locator);
   await locator.fill(text, { timeout: 10000 });
 }
@@ -723,6 +731,11 @@ function tabBusyError() {
   });
 }
 
+function tabWedgedError() {
+  return Object.assign(new Error('Tab input is stuck past its recovery deadline. Open a new tab.'),
+    { code: 'tab_wedged', statusCode: 410, retryable: true, recovery: 'create_new_tab' });
+}
+
 function tabDestroyedError(error) {
   return Object.assign(error, { code: 'tab_destroyed', statusCode: 410, retryable: true, recovery: 'create_new_tab' });
 }
@@ -741,11 +754,29 @@ function armAbandonedTabRecovery(tabId, lock, expectedOwner) {
   lock.settlingTimer = setTimeout(async () => {
     try {
       lock.settlingTimer = null;
+      // A human handoff in flight decides whether a visibility rescue was claimed.
+      if (expectedOwner.tabState.visibilityRescue) await settleHumanReservation(expectedOwner.tabState);
       const current = findTabOwner(tabId);
       if (!lock.settling || lock.retired || tabLocks.get(tabId) !== lock) return;
       if (!current || current.session !== expectedOwner.session || current.tabState !== expectedOwner.tabState) {
         log('info', 'abandoned tab recovery skipped', { tabId, reason: current ? 'tab_changed' : 'tab_missing' });
         return;
+      }
+      // A rescue taken because the page may be visible (fail-closed) was never
+      // claimed by a human handoff. Past the deadline, agents get a recreate
+      // signal instead of an endless tab_busy retry. The page stays while it
+      // may still be shown, e.g. mid passkey prompt, and retires like other
+      // abandoned work once it is not.
+      if (current.tabState.visibilityRescue) {
+        if (current.session.visibility?.isPageVisible?.(current.tabState.page)) {
+          if (!current.tabState.wedged) log('warn', 'unclaimed human rescue wedged', { tabId, userId: current.userId });
+          current.tabState.wedged = true;
+          humanControlledTabs.add(tabId);
+          armAbandonedTabRecovery(tabId, lock, expectedOwner);
+          return;
+        }
+        log('warn', 'retiring unclaimed human rescue', { tabId, userId: current.userId });
+        humanControlledTabs.delete(tabId);
       }
       await destroyUnresponsiveTab(current.session, tabId, 'abandoned_operation', current.userId);
     } catch (error) {
@@ -765,11 +796,18 @@ async function withTabLock(tabId, operation, timeoutMs = HANDLER_TIMEOUT_MS, { a
   const lock = getTabLock(tabId);
   const timeoutOwner = findTabOwner(tabId);
   if (timeoutOwner?.tabState?.retired) throw tabDestroyedError(new Error('Tab retiring'));
+  // Wedged input never frees this tab for agent work, so retrying cannot help.
+  if (timeoutOwner?.tabState?.wedged && !allowHumanControl) throw tabWedgedError();
   try {
     await lock.acquire(TAB_LOCK_TIMEOUT_MS);
   } catch (err) {
     // Refusing abandoned work must not bypass the existing stuck-tab policy.
-    if (isTabLockQueueTimeout(err) || err?.code === 'tab_busy') {
+    // Native input still settling is the exception: its page fails liveness
+    // for the same reason the input stalled, and closing it mid tab switch
+    // wedges native input for the whole browser. The abandoned-work ceiling
+    // alone bounds it.
+    const nativeSettling = err?.code === 'tab_busy' && lock.nativeInputSettling;
+    if (!nativeSettling && (isTabLockQueueTimeout(err) || err?.code === 'tab_busy')) {
       const result = await handleTimedOutTab(tabId, timeoutOwner, err?.code === 'tab_busy' ? lock : null);
       if (result?.destroyed || result?.reason === 'tab_missing') throw tabDestroyedError(err);
     }
@@ -778,6 +816,7 @@ async function withTabLock(tabId, operation, timeoutMs = HANDLER_TIMEOUT_MS, { a
 
   lock.navigating = navigation;
   const pending = new Set();
+  let nativeInputPending = false;
   try {
     const currentOwner = findTabOwner(tabId);
     if (!timeoutOwner || !currentOwner || currentOwner.tabState?.retired || lock.retired || tabLocks.get(tabId) !== lock ||
@@ -799,7 +838,7 @@ async function withTabLock(tabId, operation, timeoutMs = HANDLER_TIMEOUT_MS, { a
     if (err?.code === 'native_input_timeout') {
       // Playwright's Firefox input is an in-engine protocol call, not a
       // cancellable OS helper. Never unlock a live page under its late input.
-      // Retire just this page (bounded close), not its identity or sibling tabs.
+      // Keep the page until that input settles (see below).
       const sameTab = () => {
         const current = findTabOwner(tabId);
         return Boolean(timeoutOwner) && current?.session === timeoutOwner.session && current?.tabState === timeoutOwner.tabState;
@@ -814,19 +853,31 @@ async function withTabLock(tabId, operation, timeoutMs = HANDLER_TIMEOUT_MS, { a
       // also counts, because keeping a possibly visible page is the safe side.
       if (sameTab() && !humanControlledTabs.has(tabId) && timeoutOwner.session?.sharedIdentity
           && timeoutOwner.session.visibility?.isPageVisible?.(timeoutOwner.tabState.page)) {
+        // Unclaimed until a human handoff commits; bounded by the abandoned deadline.
+        timeoutOwner.tabState.visibilityRescue = { previousHandoff: timeoutOwner.tabState.handoff };
         humanControlledTabs.add(tabId);
         timeoutOwner.tabState.handoff = 'human';
       }
       if (sameTab() && tabLocks.get(tabId) === lock && !humanControlledTabs.has(tabId)) {
-        const owner = findTabOwner(tabId);
-        if (await destroyUnresponsiveTab(owner.session, tabId, 'native_input_timeout', owner.userId)) throw tabDestroyedError(err);
+        // Do not close the page under pending input. Juggler (through beta.41)
+        // queues every native input in the browser behind one tab switch, and
+        // closing the switch's target mid-switch leaves that queue wedged for
+        // good, so every later click in the identity times out too. A stalled
+        // switch (busy popup, external-app prompt) finishes in 10-25 s if the
+        // page stays. The tab settles like other timed-out work, and the
+        // abandoned-work ceiling still closes input that never settles.
+        log('warn', 'native input timed out; waiting for it to settle', { tabId, userId: timeoutOwner.userId });
+        nativeInputPending = true;
+        Object.assign(err, { code: 'operation_timeout', statusCode: 503, retryable: true, recovery: 'retry' });
+      } else if (!sameTab() || !humanControlledTabs.has(tabId)) {
+        // Only a human rescue on this same tab (confirmed or possibly visible)
+        // outranks recovery. A tab that vanished or was replaced meanwhile is
+        // gone, so the caller needs a new one.
+        throw tabDestroyedError(err);
+      } else {
+        // The actual input remains fenced until settlement; do not claim cancellation.
+        Object.assign(err, { code: 'human_handoff_required', statusCode: 409, recovery: 'human_handoff', retryable: false });
       }
-      // Only a human rescue on this same tab (confirmed or possibly visible)
-      // outranks teardown. A tab that vanished or was replaced meanwhile is
-      // gone, so the caller needs a new one.
-      if (!sameTab() || !humanControlledTabs.has(tabId)) throw tabDestroyedError(err);
-      // The actual input remains fenced until settlement; do not claim cancellation.
-      Object.assign(err, { code: 'human_handoff_required', statusCode: 409, recovery: 'human_handoff', retryable: false });
     }
     if (err?.code === 'tab_lock_timeout') {
       const timeoutResult = await handleTimedOutTab(tabId, timeoutOwner);
@@ -847,11 +898,27 @@ async function withTabLock(tabId, operation, timeoutMs = HANDLER_TIMEOUT_MS, { a
   } finally {
     if (pending.size && !lock.retired && tabLocks.get(tabId) === lock) {
       lock.settling = true;
+      lock.nativeInputSettling = nativeInputPending;
       lock.rejectQueued(tabBusyError());
       armAbandonedTabRecovery(tabId, lock, timeoutOwner);
       pending.release = () => {
         if (lock.retired || tabLocks.get(tabId) !== lock) return;
+        // Settled input no longer needs protection from teardown, so an
+        // unclaimed rescue returns the tab to the agent.
+        // A human claim still in flight keeps the tab and decides its owner.
+        const settledOwner = findTabOwner(tabId);
+        const rescued = settledOwner?.tabState;
+        if (rescued && rescued === timeoutOwner?.tabState && rescued.visibilityRescue) {
+          const { previousHandoff } = rescued.visibilityRescue;
+          delete rescued.visibilityRescue;
+          delete rescued.wedged;
+          // A committing claim sets handoff=human itself.
+          if (previousHandoff === undefined) delete rescued.handoff;
+          else rescued.handoff = previousHandoff;
+          if (!humanReservationPending(rescued)) humanControlledTabs.delete(tabId);
+        }
         lock.settling = false;
+        lock.nativeInputSettling = false;
         lock.navigating = false;
         lock.release();
       };
@@ -3924,7 +3991,7 @@ app.post('/browser/identities/:userId/focus', async (req, res) => {
  *       400: { description: Invalid handoff payload. }
  *       404: { description: Tab not found. }
  *       409: { description: 'Tab is not a shared identity tab, is no longer available, or native handoff is unavailable (code handoff_unavailable, retryable false; no control transfer).' }
- *       503: { description: "For code=tab_busy, a previous operation is still settling (retryable=true, recovery=retry); retry the same tab after it settles. No control transfer occurred." }
+ *       503: { description: "For code=tab_busy, a previous operation is still settling (retryable=true, recovery=retry); retry the same tab after it settles. Past the 30 s abandoned deadline, input that never settled on a page left open for a possible human returns 410 code=tab_wedged (recovery=create_new_tab) instead; create a new tab. No control transfer occurred." }
  *       410: { description: "Tab was retired by timeout recovery or is no longer available (code=tab_destroyed, retryable=true, recovery=create_new_tab); create a new tab instead of retrying this tab." }
  */
 app.post('/tabs/:tabId/handoff', async (req, res) => {
@@ -4043,7 +4110,7 @@ app.post('/tabs/:tabId/handoff', async (req, res) => {
  *             schema:
  *               $ref: '#/components/schemas/Error'
  *       503:
- *         description: Page creation unavailable or request deadline exceeded. Shared identity tabs are preserved; abandoned new pages are closed. For code=tab_busy, a previous operation is still settling (retryable=true, recovery=retry); retry the same tab after it settles.
+ *         description: Page creation unavailable or request deadline exceeded. Shared identity tabs are preserved; abandoned new pages are closed. For code=tab_busy, a previous operation is still settling (retryable=true, recovery=retry); retry the same tab after it settles. Past the 30 s abandoned deadline, input that never settled on a page left open for a possible human returns 410 code=tab_wedged (recovery=create_new_tab) instead; create a new tab.
  *         content:
  *           application/json:
  *             schema:
@@ -4051,6 +4118,10 @@ app.post('/tabs/:tabId/handoff', async (req, res) => {
  *       410: { description: "Tab was retired by timeout recovery or is no longer available (code=tab_destroyed, retryable=true, recovery=create_new_tab); create a new tab instead of retrying this tab." }
  */
 app.post('/tabs', async (req, res) => {
+  // A deadline 503 otherwise logs only the budget; record which step stalled.
+  let stage = 'validate';
+  let sessionExisted;
+  const startedAt = Date.now();
   try {
     const { userId, sessionKey, listItemId, url, trace } = req.body;
     // Accept both sessionKey (preferred) and listItemId (legacy) for backward compatibility
@@ -4058,6 +4129,7 @@ app.post('/tabs', async (req, res) => {
     if (!userId || !resolvedSessionKey) {
       return res.status(400).json({ error: 'userId and sessionKey required' });
     }
+    sessionExisted = sessions.has(normalizeUserId(userId));
 
     if (url !== undefined && url !== null) {
       const urlErr = validateUrl(url);
@@ -4092,6 +4164,7 @@ app.post('/tabs', async (req, res) => {
           { statusCode: 409 },
         );
       }
+      stage = 'session';
       let session = await getSession(userId, { trace: !!trace });
       signal.throwIfAborted();
       
@@ -4100,6 +4173,7 @@ app.post('/tabs', async (req, res) => {
       
       // Recycle oldest tab when limits are reached instead of rejecting
       if (totalTabs >= MAX_TABS_PER_SESSION || getTotalTabCount() >= MAX_TABS_GLOBAL) {
+        stage = 'recycle';
         const recycled = session.sharedIdentity
           ? await recycleIdleSharedTab(session, req.reqId, userId)
           : await recycleOldestTab(session, req.reqId, userId);
@@ -4109,6 +4183,7 @@ app.post('/tabs', async (req, res) => {
         }
       }
       
+      stage = 'new_page';
       const createdPage = await createPageWithRecoveryForUser(userId, session, { trace: !!trace, signal });
       session = createdPage.session;
       const page = createdPage.page;
@@ -4127,6 +4202,7 @@ app.post('/tabs', async (req, res) => {
       refreshActiveTabsGauge();
       
       if (url) {
+        stage = 'navigate';
         tabState.lastRequestedUrl = url;
         try {
           const navigationResponse = await withTabLock(
@@ -4147,12 +4223,15 @@ app.post('/tabs', async (req, res) => {
             browserRestartsTotal.labels('proxy_retry').inc();
             const key = normalizeUserId(userId);
             const oldSession = sessions.get(key);
+            stage = 'retry_close';
             if (oldSession) {
               await closeSession(key, oldSession, { reason: 'proxy_retry_rotate', clearDownloads: true, clearLocks: true });
             }
             signal.throwIfAborted();
+            stage = 'retry_session';
             session = await getSession(userId, { trace: !!trace });
             signal.throwIfAborted();
+            stage = 'retry_new_page';
             const { page: retryPage, lease: retryLease } = await createLeasedPage(session);
             if (signal.aborted) {
               await closeLeasedPage(session, retryPage, retryLease);
@@ -4163,6 +4242,7 @@ app.post('/tabs', async (req, res) => {
             tabState.lastRequestedUrl = url;
             releasePageLease(session, retryLease);
             refreshActiveTabsGauge();
+            stage = 'retry_navigate';
             const navigationResponse = await withTabLock(
               tabId,
               () => withPageLoadDuration('open_url', () => navigatePage(retryPage, url)),
@@ -4197,7 +4277,10 @@ app.post('/tabs', async (req, res) => {
 
     res.json(result);
   } catch (err) {
-    log('error', 'tab create failed', { reqId: req.reqId, error: err.message });
+    log('error', 'tab create failed', {
+      reqId: req.reqId, error: err.message, stage, elapsedMs: Date.now() - startedAt,
+      sessionExisted,
+    });
     // SSL certificate errors on initial navigation — non-retriable
     const isSslError = err.message && (
       err.message.includes('SEC_ERROR') ||
@@ -4290,7 +4373,7 @@ app.post('/tabs', async (req, res) => {
  *             schema:
  *               $ref: '#/components/schemas/Error'
  *       410: { description: "Tab was retired by timeout recovery or is no longer available (code=tab_destroyed, retryable=true, recovery=create_new_tab); create a new tab instead of retrying this tab." }
- *       503: { description: "For code=tab_busy, a previous operation is still settling (retryable=true, recovery=retry); retry the same tab after it settles." }
+ *       503: { description: "For code=tab_busy, a previous operation is still settling (retryable=true, recovery=retry); retry the same tab after it settles. Past the 30 s abandoned deadline, input that never settled on a page left open for a possible human returns 410 code=tab_wedged (recovery=create_new_tab) instead; create a new tab." }
  */
 app.post('/tabs/:tabId/navigate', async (req, res) => {
   const tabId = req.params.tabId;
@@ -4775,7 +4858,7 @@ app.post('/tabs/:tabId/navigate', async (req, res) => {
  *             schema:
  *               $ref: '#/components/schemas/Error'
  *       503:
- *         description: Retryable. code=refs_unavailable when the page could not be captured and the previous refs no longer resolve. For code=tab_busy, a previous operation is still settling (retryable=true, recovery=retry); retry the same tab after it settles.
+ *         description: Retryable. code=refs_unavailable when the page could not be captured and the previous refs no longer resolve. For code=tab_busy, a previous operation is still settling (retryable=true, recovery=retry); retry the same tab after it settles. Past the 30 s abandoned deadline, input that never settled on a page left open for a possible human returns 410 code=tab_wedged (recovery=create_new_tab) instead; create a new tab.
  *         content:
  *           application/json:
  *             schema:
@@ -5036,14 +5119,14 @@ app.post('/tabs/:tabId/wait', async (req, res) => {
  *             schema:
  *               $ref: '#/components/schemas/Error'
  *       409:
- *         description: Page changed during the click; caller should take a fresh snapshot and retry with current refs. Or code=human_handoff_required (recovery=human_handoff, retryable=false) after a native input timeout on a tab that is in human control or may be visible to a human (visibility is fail-closed, so an opening or unconfirmed show counts); the tab is kept for a human instead of being retired. Hand the tab to a human instead of retrying.
+ *         description: Page changed during the click; caller should take a fresh snapshot and retry with current refs. Or code=human_handoff_required (recovery=human_handoff, retryable=false) after a native input timeout on a tab that is in human control or may be visible to a human (visibility is fail-closed, so an opening or unconfirmed show counts); the tab is kept for a human. Hand the tab to a human instead of retrying.
  *         content:
  *           application/json:
  *             schema:
  *               $ref: '#/components/schemas/Error'
- *       410: { description: "Tab was retired by timeout recovery or is no longer available (code=tab_destroyed, retryable=true, recovery=create_new_tab), including after a native input timeout retired the tab; create a new tab instead of retrying this tab." }
+ *       410: { description: "Tab was retired by timeout recovery or is no longer available (code=tab_destroyed, retryable=true, recovery=create_new_tab), including when timed-out native input never settled past the 30 s abandoned deadline or the tab vanished meanwhile, or code=tab_wedged (recovery=create_new_tab) when native input on a possibly visible page never settled past the 30 s abandoned deadline and no human claimed it; create a new tab instead of retrying this tab." }
  *       422: { description: "Locator wait timeouts remain element_not_actionable (retryable=true, recovery=snapshot_then_retry); take a fresh snapshot and retry with current refs." }
- *       503: { description: "For code=operation_timeout, the action exceeded its budget and may still be running; handler/native timeout classification takes precedence over page-change recovery, not locator wait timeouts. For code=tab_busy, a previous operation is still settling. Both are retryable=true, recovery=retry; retry the same tab after it settles." }
+ *       503: { description: "For code=operation_timeout, the action exceeded its budget and may still be running, including a native mouse timeout, where the page stays open until that input settles; handler/native timeout classification takes precedence over page-change recovery, not locator wait timeouts. For code=tab_busy, a previous operation is still settling. Both are retryable=true, recovery=retry; retry the same tab after it settles. Past the 30 s abandoned deadline, input that never settled on a page left open for a possible human returns 410 code=tab_wedged (recovery=create_new_tab) instead." }
  */
 app.post('/tabs/:tabId/click', async (req, res) => {
   const tabId = req.params.tabId;
@@ -5377,7 +5460,7 @@ function parseUploadBody(req, res, next) {
  *       404:
  *         description: "Tab not found."
  *       410: { description: "Tab was retired by timeout recovery or is no longer available (code=tab_destroyed, retryable=true, recovery=create_new_tab); create a new tab instead of retrying this tab." }
- *       503: { description: "For code=tab_busy, a previous operation is still settling (retryable=true, recovery=retry); retry the same tab after it settles." }
+ *       503: { description: "For code=tab_busy, a previous operation is still settling (retryable=true, recovery=retry); retry the same tab after it settles. Past the 30 s abandoned deadline, input that never settled on a page left open for a possible human returns 410 code=tab_wedged (recovery=create_new_tab) instead; create a new tab." }
  */
 app.post('/tabs/:tabId/upload', parseUploadBody, async (req, res) => {
   const tabId = req.params.tabId;
@@ -5576,6 +5659,13 @@ app.post('/tabs/:tabId/upload', parseUploadBody, async (req, res) => {
  *               submit:
  *                 type: boolean
  *                 description: Press Enter after typing.
+ *               mode:
+ *                 type: string
+ *                 enum: [fill, keyboard, protected]
+ *                 description: fill (default; a native select chooses its matching option), keyboard (real key events), or protected for vault-sourced text into one ref. Protected requires merchantOrigin and no selector or submit; the top-level page must be that exact origin and the ref's document must be it or an allowed payment-processor frame reached only through processor frames. It is refused in traced contexts, never emits an event or logs the text, sanitizes errors, and returns only whether the field now holds the value.
+ *               merchantOrigin:
+ *                 type: string
+ *                 description: Required for mode=protected. Exact top-level origin the caller verified.
  *     responses:
  *       200:
  *         description: Type result.
@@ -5603,13 +5693,13 @@ app.post('/tabs/:tabId/upload', parseUploadBody, async (req, res) => {
  *               $ref: '#/components/schemas/Error'
  *       410: { description: "Tab was retired by timeout recovery or is no longer available (code=tab_destroyed, retryable=true, recovery=create_new_tab); create a new tab instead of retrying this tab." }
  *       422: { description: "Locator wait timeouts remain element_not_actionable (retryable=true, recovery=snapshot_then_retry); take a fresh snapshot and retry with current refs." }
- *       503: { description: "For code=operation_timeout, the action exceeded its budget and may still be running; handler/native timeout classification takes precedence over page-change recovery, not locator wait timeouts. For code=tab_busy, a previous operation is still settling. Both are retryable=true, recovery=retry; retry the same tab after it settles." }
+ *       503: { description: "For code=operation_timeout, the action exceeded its budget and may still be running; handler/native timeout classification takes precedence over page-change recovery, not locator wait timeouts. For code=tab_busy, a previous operation is still settling. Both are retryable=true, recovery=retry; retry the same tab after it settles. Past the 30 s abandoned deadline, input that never settled on a page left open for a possible human returns 410 code=tab_wedged (recovery=create_new_tab) instead." }
  */
 app.post('/tabs/:tabId/type', async (req, res) => {
   const tabId = req.params.tabId;
   
   try {
-    const { userId, ref, selector, text, mode = 'fill', delay = 30, submit = false, pressEnter = false } = req.body;
+    const { userId, ref, selector, text, mode = 'fill', delay = 30, submit = false, pressEnter = false, merchantOrigin } = req.body;
     const session = sessions.get(normalizeUserId(userId));
     const found = session && findTab(session, tabId);
     if (!found) return tabNotFoundResponse(res, req.params.tabId || req.body?.tabId);
@@ -5618,8 +5708,8 @@ app.post('/tabs/:tabId/type', async (req, res) => {
     const { tabState } = found;
     tabState.toolCalls++; tabState.consecutiveFailures = 0;
     
-    if (mode !== 'fill' && mode !== 'keyboard') {
-      return res.status(400).json({ error: "mode must be 'fill' or 'keyboard'" });
+    if (mode !== 'fill' && mode !== 'keyboard' && mode !== 'protected') {
+      return res.status(400).json({ error: "mode must be 'fill', 'keyboard', or 'protected'" });
     }
     if (typeof text !== 'string') {
       return res.status(400).json({ error: 'text is required' });
@@ -5631,20 +5721,31 @@ app.post('/tabs/:tabId/type', async (req, res) => {
     const selectorErr = selectorValidationError(selector);
     if (selectorErr) throw invalidSelectorError(selectorErr);
     const shouldSubmit = submit || pressEnter;
+    const isProtected = mode === 'protected';
+    if (isProtected && (!ref || selector || shouldSubmit || typeof merchantOrigin !== 'string')) {
+      return res.status(400).json({ error: 'protected type requires ref and merchantOrigin, and no selector or submit' });
+    }
+    let protectedResult = null;
     
     await withTabLock(tabId, async () => {
       // Resolve and focus the target if ref/selector provided
       let locator = null;
       if (ref) {
-        locator = refToLocator(tabState.page, ref, tabState.refs);
+        // A protected frame ref never falls back to a same-named merchant element.
+        const strictFrame = isProtected;
+        locator = refToLocator(tabState.page, ref, tabState.refs, { strictFrame });
         if (!locator) {
           log('info', 'auto-refreshing refs before type', { ref, hadRefs: tabState.refs.size, mode });
           tabState.refs = await refreshTabRefs(tabState, { reason: 'type' });
-          locator = refToLocator(tabState.page, ref, tabState.refs);
+          locator = refToLocator(tabState.page, ref, tabState.refs, { strictFrame });
         }
         if (!locator) { const maxRef = tabState.refs.size > 0 ? `e${tabState.refs.size}` : 'none'; throw new StaleRefsError(ref, maxRef, tabState.refs.size); }
       }
       
+      if (isProtected) {
+        protectedResult = await protectedType(tabState.page, locator, text, { merchantOrigin });
+        return;
+      }
       if (mode === 'fill') {
         if (locator) {
           await fillLocator(locator, text);
@@ -5663,9 +5764,21 @@ app.post('/tabs/:tabId/type', async (req, res) => {
       if (shouldSubmit) await tabState.page.keyboard.press('Enter');
     });
     
+    if (protectedResult) return res.json({ ok: true, ...protectedResult });
     pluginEvents.emit('tab:type', typeEventPayload({ userId: req.body.userId, tabId, text: req.body.text, ref: req.body.ref, mode: req.body.mode }));
     res.json({ ok: true });
   } catch (err) {
+    if (req.body?.mode === 'protected') {
+      // Playwright errors can quote the typed value; never log or return them.
+      log('error', 'type failed', { reqId: req.reqId, secret: true, code: err.code || null });
+      const status = err instanceof StaleRefsError ? 409 : (err.code === 'tab_destroyed' ? 410 : 422);
+      return res.status(status).json({
+        error: 'Protected type refused or failed; take a fresh snapshot and retry with a current ref.',
+        code: err instanceof StaleRefsError ? 'stale_refs' : 'protected_type_failed',
+        retryable: true,
+        recovery: 'snapshot_then_retry',
+      });
+    }
     log('error', 'type failed', { reqId: req.reqId, error: err.message });
     // Handler/native timeouts may still hold the tab lock; locator wait
     // timeouts must keep the browser-error classifier's snapshot recovery.
@@ -5751,7 +5864,7 @@ app.post('/tabs/:tabId/type', async (req, res) => {
  *             schema:
  *               $ref: '#/components/schemas/Error'
  *       410: { description: "Tab was retired by timeout recovery or is no longer available (code=tab_destroyed, retryable=true, recovery=create_new_tab); create a new tab instead of retrying this tab." }
- *       503: { description: "For code=tab_busy, a previous operation is still settling (retryable=true, recovery=retry); retry the same tab after it settles." }
+ *       503: { description: "For code=tab_busy, a previous operation is still settling (retryable=true, recovery=retry); retry the same tab after it settles. Past the 30 s abandoned deadline, input that never settled on a page left open for a possible human returns 410 code=tab_wedged (recovery=create_new_tab) instead; create a new tab." }
  */
 // Select a native form option by its visible label or HTML value.
 app.post('/tabs/:tabId/select', async (req, res) => {
@@ -5834,7 +5947,7 @@ app.post('/tabs/:tabId/select', async (req, res) => {
  *             schema:
  *               $ref: '#/components/schemas/Error'
  *       410: { description: "Tab was retired by timeout recovery or is no longer available (code=tab_destroyed, retryable=true, recovery=create_new_tab); create a new tab instead of retrying this tab." }
- *       503: { description: "For code=tab_busy, a previous operation is still settling (retryable=true, recovery=retry); retry the same tab after it settles." }
+ *       503: { description: "For code=tab_busy, a previous operation is still settling (retryable=true, recovery=retry); retry the same tab after it settles. Past the 30 s abandoned deadline, input that never settled on a page left open for a possible human returns 410 code=tab_wedged (recovery=create_new_tab) instead; create a new tab." }
  */
 app.post('/tabs/:tabId/press', async (req, res) => {
   const tabId = req.params.tabId;
@@ -5908,7 +6021,7 @@ app.post('/tabs/:tabId/press', async (req, res) => {
  *             schema:
  *               $ref: '#/components/schemas/Error'
  *       410: { description: "Tab was retired by timeout recovery or is no longer available (code=tab_destroyed, retryable=true, recovery=create_new_tab); create a new tab instead of retrying this tab." }
- *       503: { description: "For code=tab_busy, a previous operation is still settling (retryable=true, recovery=retry); retry the same tab after it settles." }
+ *       503: { description: "For code=tab_busy, a previous operation is still settling (retryable=true, recovery=retry); retry the same tab after it settles. Past the 30 s abandoned deadline, input that never settled on a page left open for a possible human returns 410 code=tab_wedged (recovery=create_new_tab) instead; create a new tab." }
  */
 app.post('/tabs/:tabId/scroll', async (req, res) => {
   try {
@@ -6061,7 +6174,7 @@ app.post('/tabs/:tabId/viewport', async (req, res) => {
  *             schema:
  *               $ref: '#/components/schemas/Error'
  *       410: { description: "Tab was retired by timeout recovery or is no longer available (code=tab_destroyed, retryable=true, recovery=create_new_tab); create a new tab instead of retrying this tab." }
- *       503: { description: "For code=tab_busy, a previous operation is still settling (retryable=true, recovery=retry); retry the same tab after it settles." }
+ *       503: { description: "For code=tab_busy, a previous operation is still settling (retryable=true, recovery=retry); retry the same tab after it settles. Past the 30 s abandoned deadline, input that never settled on a page left open for a possible human returns 410 code=tab_wedged (recovery=create_new_tab) instead; create a new tab." }
  */
 app.post('/tabs/:tabId/back', async (req, res) => {
   const tabId = req.params.tabId;
@@ -6141,7 +6254,7 @@ app.post('/tabs/:tabId/back', async (req, res) => {
  *             schema:
  *               $ref: '#/components/schemas/Error'
  *       410: { description: "Tab was retired by timeout recovery or is no longer available (code=tab_destroyed, retryable=true, recovery=create_new_tab); create a new tab instead of retrying this tab." }
- *       503: { description: "For code=tab_busy, a previous operation is still settling (retryable=true, recovery=retry); retry the same tab after it settles." }
+ *       503: { description: "For code=tab_busy, a previous operation is still settling (retryable=true, recovery=retry); retry the same tab after it settles. Past the 30 s abandoned deadline, input that never settled on a page left open for a possible human returns 410 code=tab_wedged (recovery=create_new_tab) instead; create a new tab." }
  */
 app.post('/tabs/:tabId/forward', async (req, res) => {
   const tabId = req.params.tabId;
@@ -6211,7 +6324,7 @@ app.post('/tabs/:tabId/forward', async (req, res) => {
  *             schema:
  *               $ref: '#/components/schemas/Error'
  *       410: { description: "Tab was retired by timeout recovery or is no longer available (code=tab_destroyed, retryable=true, recovery=create_new_tab); create a new tab instead of retrying this tab." }
- *       503: { description: "For code=tab_busy, a previous operation is still settling (retryable=true, recovery=retry); retry the same tab after it settles." }
+ *       503: { description: "For code=tab_busy, a previous operation is still settling (retryable=true, recovery=retry); retry the same tab after it settles. Past the 30 s abandoned deadline, input that never settled on a page left open for a possible human returns 410 code=tab_wedged (recovery=create_new_tab) instead; create a new tab." }
  */
 app.post('/tabs/:tabId/refresh', async (req, res) => {
   const tabId = req.params.tabId;
@@ -6283,7 +6396,7 @@ app.post('/tabs/:tabId/refresh', async (req, res) => {
  *             schema:
  *               $ref: '#/components/schemas/Error'
  *       410: { description: "Tab was retired by timeout recovery or is no longer available (code=tab_destroyed, retryable=true, recovery=create_new_tab); create a new tab instead of retrying this tab." }
- *       503: { description: "For code=tab_busy, a previous operation is still settling (retryable=true, recovery=retry); retry the same tab after it settles." }
+ *       503: { description: "For code=tab_busy, a previous operation is still settling (retryable=true, recovery=retry); retry the same tab after it settles. Past the 30 s abandoned deadline, input that never settled on a page left open for a possible human returns 410 code=tab_wedged (recovery=create_new_tab) instead; create a new tab." }
  */
 app.get('/tabs/:tabId/links', async (req, res) => {
   try {
@@ -6749,7 +6862,7 @@ app.get('/tabs/:tabId/stats', async (req, res) => {
  *             schema:
  *               $ref: '#/components/schemas/Error'
  *       503:
- *         description: Browser session expired; caller should retry to get a fresh session. For code=tab_busy, a previous operation is still settling (retryable=true, recovery=retry); retry the same tab after it settles.
+ *         description: Browser session expired; caller should retry to get a fresh session. For code=tab_busy, a previous operation is still settling (retryable=true, recovery=retry); retry the same tab after it settles. Past the 30 s abandoned deadline, input that never settled on a page left open for a possible human returns 410 code=tab_wedged (recovery=create_new_tab) instead; create a new tab.
  *         content:
  *           application/json:
  *             schema:
@@ -7680,7 +7793,7 @@ app.get('/tabs', async (req, res) => {
  *             schema:
  *               $ref: '#/components/schemas/Error'
  *       410: { description: "Tab was retired by timeout recovery or is no longer available (code=tab_destroyed, retryable=true, recovery=create_new_tab); create a new tab instead of retrying this tab." }
- *       503: { description: "For code=tab_busy, a previous operation is still settling (retryable=true, recovery=retry); retry the same tab after it settles." }
+ *       503: { description: "For code=tab_busy, a previous operation is still settling (retryable=true, recovery=retry); retry the same tab after it settles. Past the 30 s abandoned deadline, input that never settled on a page left open for a possible human returns 410 code=tab_wedged (recovery=create_new_tab) instead; create a new tab." }
  */
 app.post('/tabs/open', async (req, res) => {
   try {
@@ -7891,7 +8004,7 @@ app.post('/stop', async (req, res) => {
  *             schema:
  *               $ref: '#/components/schemas/Error'
  *       410: { description: "Tab was retired by timeout recovery or is no longer available (code=tab_destroyed, retryable=true, recovery=create_new_tab); create a new tab instead of retrying this tab." }
- *       503: { description: "For code=tab_busy, a previous operation is still settling (retryable=true, recovery=retry); retry the same tab after it settles." }
+ *       503: { description: "For code=tab_busy, a previous operation is still settling (retryable=true, recovery=retry); retry the same tab after it settles. Past the 30 s abandoned deadline, input that never settled on a page left open for a possible human returns 410 code=tab_wedged (recovery=create_new_tab) instead; create a new tab." }
  */
 app.post('/navigate', async (req, res) => {
   try {
@@ -8161,7 +8274,7 @@ app.get('/snapshot', async (req, res) => {
  *             schema:
  *               $ref: '#/components/schemas/Error'
  *       410: { description: "Tab was retired by timeout recovery or is no longer available (code=tab_destroyed, retryable=true, recovery=create_new_tab); create a new tab instead of retrying this tab." }
- *       503: { description: "For code=tab_busy, a previous operation is still settling (retryable=true, recovery=retry); retry the same tab after it settles." }
+ *       503: { description: "For code=tab_busy, a previous operation is still settling (retryable=true, recovery=retry); retry the same tab after it settles. Past the 30 s abandoned deadline, input that never settled on a page left open for a possible human returns 410 code=tab_wedged (recovery=create_new_tab) instead; create a new tab." }
  */
 app.post('/act', async (req, res) => {
   try {

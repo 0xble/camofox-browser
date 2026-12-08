@@ -27,6 +27,7 @@ function fixture({ initialSession, pendingPage, navigation, url = 'https://fixtu
   const destroySession = jest.fn();
   const closePage = jest.fn(async (_session, latePage) => latePage.close());
   const emitted = [];
+  const logs = [];
   const sessions = new Map(empty ? [] : [['shared', session]]);
   const registry = createPageRegistry({ sessions, makeTabId: () => 'new-tab',
     createTabState: created => ({ page: created, visitedUrls: new Set() }), attachDownloadListener: () => {} });
@@ -55,7 +56,7 @@ function fixture({ initialSession, pendingPage, navigation, url = 'https://fixtu
     navigatePage: jest.fn(() => navigation?.promise || Promise.resolve()),
     recordNavSuccess: jest.fn(), recordNavFailure: jest.fn(() => true),
     recoverUserSession: jest.fn(), proxyPool: null, isProxyError: () => false, isTimeoutError,
-    pluginEvents: { emit: (...args) => emitted.push(args) }, log: () => {},
+    pluginEvents: { emit: (...args) => emitted.push(args) }, log: (...args) => logs.push(args),
     destroyTab: jest.fn((current, tabId) => {
       for (const group of current.tabGroups.values()) {
         const state = group.get(tabId);
@@ -66,7 +67,7 @@ function fixture({ initialSession, pendingPage, navigation, url = 'https://fixtu
   };
   runInNewContext(route, scope);
   const res = { statusCode: 200, status(code) { this.statusCode = code; return this; }, json(body) { this.body = body; } };
-  return { scope, session, page, closePage, destroySession, emitted, res,
+  return { scope, session, page, closePage, destroySession, emitted, logs, res,
     run: () => handler({ body: { userId: 'shared', sessionKey: 'new-task', ...(!omitUrl && { url }) } }, res) };
 }
 
@@ -131,6 +132,8 @@ test.each(['not a URL', '', 0, false, {}, [], ['https://fixture.invalid/'], ['ht
     expect(f.scope.sessions.size).toBe(0);
     expect(f.session.context.newPage).not.toHaveBeenCalled();
     expect(f.emitted).toEqual([]);
+    const failure = f.logs.find(([, message]) => message === 'tab create failed');
+    expect(failure?.[2]).toMatchObject({ stage: 'validate' });
   },
 );
 
@@ -161,3 +164,26 @@ test.each(['http://fixture.invalid/', 'https://fixture.invalid/', null, undefine
     expect(f.emitted).toHaveLength(1);
   },
 );
+
+test.each([
+  ['session', () => ({ initialSession: deferred() })],
+  ['new_page', () => ({ pendingPage: deferred() })],
+  ['navigate', () => ({ navigation: deferred() })],
+])('deadline failure logs the stalled stage (%s)', async (stage, options) => {
+  const f = fixture(options());
+  await f.run();
+  expect(f.res.statusCode).toBe(503);
+  const failure = f.logs.find(([, message]) => message === 'tab create failed');
+  expect(failure?.[2]).toMatchObject({ stage, sessionExisted: true });
+  expect(failure[2].elapsedMs).toBeGreaterThanOrEqual(0);
+});
+
+test('cold-start failure logs that no session existed when the request began', async () => {
+  const pendingPage = deferred();
+  const f = fixture({ pendingPage, empty: true });
+  f.scope.getSession.mockImplementation(async () => { f.scope.sessions.set('shared', f.session); return f.session; });
+  await f.run();
+  expect(f.res.statusCode).toBe(503);
+  const failure = f.logs.find(([, message]) => message === 'tab create failed');
+  expect(failure?.[2]).toMatchObject({ stage: 'new_page', sessionExisted: false });
+});

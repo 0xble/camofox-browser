@@ -4,7 +4,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import fs from 'node:fs';
 import vm from 'node:vm';
 import * as browserErrors from '../../lib/browser-errors.js';
-import { settleHumanReservation } from '../../lib/shared-tab-handoff.js';
+import { settleHumanReservation, humanReservationPending } from '../../lib/shared-tab-handoff.js';
 import { actionFromReq, classifyError } from '../../lib/request-utils.js';
 
 // Execute the actual route registrations and lock/error functions through a
@@ -44,7 +44,7 @@ async function fixture({ keyboard, click, mouse, fill, focus, refresh, frames = 
   const session = {};
   const refreshes = [];
   const box = {
-    ...browserErrors, AsyncLocalStorage, setTimeout, clearTimeout, settleHumanReservation,
+    ...browserErrors, AsyncLocalStorage, setTimeout, clearTimeout, settleHumanReservation, humanReservationPending,
     app: { post(path, handler) {
       app.post(path, (req, res, next) => Promise.resolve(handler(req, res)).catch(next));
     } },
@@ -133,7 +133,7 @@ test.each(['click', 'type'])('outer %s timeout retains its metadata and never re
   }
 });
 
-test.each(['move', 'down', 'up'])('nested native mouse %s timeout retains classification without a settling ref refresh', async action => {
+test.each(['move', 'down', 'up'])('nested native mouse %s timeout keeps the tab settling without a ref refresh', async action => {
   const slow = deferred();
   const f = await fixture({
     click: async () => { throw new Error('not visible'); },
@@ -142,10 +142,14 @@ test.each(['move', 'down', 'up'])('nested native mouse %s timeout retains classi
   try {
     const response = await f.request('click');
     observe(`nested mouse ${action}`, f, response);
-    expect(response).toMatchObject({ status: 410, body: { code: 'tab_destroyed', retryable: true, recovery: 'create_new_tab' } });
+    // Closing the page mid input would wedge the browser's shared input queue.
+    expect(response).toEqual(timeoutResponse);
     expect(f.refreshes).toEqual([]);
-    expect(f.locks.has('A')).toBe(false);
-    expect(await f.request('click')).toMatchObject({ status: 410, body: { code: 'tab_destroyed' } });
+    expect(f.locks.get('A').settling).toBe(true);
+    expect(await f.request('click')).toMatchObject({ status: 503, body: { code: 'tab_busy' } });
+    slow.resolve();
+    await turn();
+    expect(f.locks.get('A').settling).toBe(false);
   } finally {
     slow.resolve();
     await turn();
