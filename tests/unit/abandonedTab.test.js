@@ -289,7 +289,7 @@ it('retirement fences late continuations while bounded page close is pending', a
 });
 
 for (const selection of ['last-used', 'context', 'requested']) {
-  it(`parked handoff skips a quarantined ${selection} page before visibility opens`, async () => {
+  it(`background handoff skips a quarantined ${selection} page before visibility opens`, async () => {
     const abandoned = { isClosed: () => false };
     const healthy = { isClosed: () => false };
     quarantinePage(abandoned);

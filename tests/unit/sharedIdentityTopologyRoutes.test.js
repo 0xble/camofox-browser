@@ -21,7 +21,7 @@ function response() {
   return res;
 }
 
-test.each(['tab-a', null])('no-park release (%s) preserves idle sibling input instead of closing the context', async tabId => {
+test.each(['tab-a', null])('legacy release (%s) preserves idle sibling input instead of closing the context', async tabId => {
   const a = { isClosed: () => false, url: () => 'https://form.test/a', input: 'unsaved A' };
   const b = { isClosed: () => false, url: () => 'https://form.test/b', input: 'unsaved B' };
   const context = { pages: () => [a, b], close: jest.fn() };
@@ -71,110 +71,32 @@ test.each([false, true])('open propagates explicit restart acceptance (%s) witho
   expect(transitionIdentity.mock.calls[0][3]).toEqual({ coalesceKey: JSON.stringify(['A', allowRestart]) });
 });
 
-test.each([null, { park: {}, main: {} }])('health separates current parking capability from liveness (display=%j)', async sharedParkDisplay => {
-  const updateDisplay = jest.fn(), refreshSharedParkDisplay = jest.fn(async () => sharedParkDisplay);
-  const handoffUnavailable = sharedParkDisplay ? undefined
-    : { code: 'handoff_unavailable', stage: 'prepare', cause: 'display query failed', relaunchRequired: true };
-  const controller = { updateDisplay, visible: new Map(), capability: () => ({ sameContextHandoff: Boolean(sharedParkDisplay), failedWindows: 2, handoffUnavailable }) };
-  const sessions = new Map([['parked', { visibility: controller }], ['legacy', { sharedIdentity: true, headed: false }]]);
+test('health reports AppKit-hidden capability independently of liveness', async () => {
+  const controller = { visible: new Map(), capability: () => ({ sameContextHandoff: true, failedWindows: 0 }) };
+  const sessions = new Map([['hidden', { visibility: controller }], ['legacy', { sharedIdentity: true, headed: false }]]);
   const handler = route('get', '/health', {
-    CONFIG: { sharedIdentityNames: ['identity'], parkDisplay: 'DeskPad' }, refreshSharedParkDisplay, sharedParkDisplay,
-    HEALTH_DISPLAY_BUDGET_MS: 500, healthDisplayProbe: null, setTimeout, clearTimeout, Promise,
+    CONFIG: { sharedIdentityNames: ['identity'] },
     sessions, os: { platform: () => 'darwin' }, healthState: { isRecovering: false }, browser: null,
     process, _lastBrowserStopReason: null, getTotalTabCount: () => 2, userNavHealth: new Map(), FLY_MACHINE_ID: null,
   });
   const res = response(); await handler({}, res);
   expect(res.status).not.toHaveBeenCalled();
   expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ ok: true, visibility: {
-    mode: sharedParkDisplay ? 'parking' : 'app-hidden', parking: Boolean(sharedParkDisplay),
-    sameContextSessions: sharedParkDisplay ? 1 : 0, restartRequiredSessions: 1, failedWindows: 2,
-    handoffUnavailable: handoffUnavailable ? [{ code: 'handoff_unavailable', stage: 'prepare', relaunchRequired: true }] : [],
+    mode: 'app-hidden',
+    sameContextSessions: 1, restartRequiredSessions: 1, failedWindows: 0,
+    handoffUnavailable: [],
   } }));
-  expect(refreshSharedParkDisplay).toHaveBeenCalledTimes(1);
-  expect(updateDisplay).toHaveBeenCalledWith(sharedParkDisplay);
-});
-
-test('health answers within its display budget when discovery stalls', async () => {
-  jest.useFakeTimers();
-  try {
-    const refreshSharedParkDisplay = jest.fn(() => new Promise(() => {}));
-    const handler = route('get', '/health', {
-      CONFIG: { sharedIdentityNames: ['identity'], parkDisplay: 'DeskPad' }, refreshSharedParkDisplay, sharedParkDisplay: null,
-      HEALTH_DISPLAY_BUDGET_MS: 500, healthDisplayProbe: null, setTimeout, clearTimeout, Promise,
-      sessions: new Map(), os: { platform: () => 'darwin' }, healthState: { isRecovering: false }, browser: null,
-      process, _lastBrowserStopReason: null, getTotalTabCount: () => 0, userNavHealth: new Map(), FLY_MACHINE_ID: null,
-    });
-    const res = response();
-    const pending = handler({}, res);
-    await jest.advanceTimersByTimeAsync(499);
-    expect(res.json).not.toHaveBeenCalled();
-    await jest.advanceTimersByTimeAsync(1);
-    await pending;
-    expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ ok: true }));
-  } finally { jest.useRealTimers(); }
-});
-
-test('repeated health polls during a stalled discovery reuse one probe, then probe again once it settles', async () => {
-  jest.useFakeTimers();
-  try {
-    let settle;
-    const refreshSharedParkDisplay = jest.fn(() => new Promise(resolve => { settle = resolve; }));
-    const handler = route('get', '/health', {
-      CONFIG: { sharedIdentityNames: ['identity'], parkDisplay: 'DeskPad' }, refreshSharedParkDisplay, sharedParkDisplay: null,
-      HEALTH_DISPLAY_BUDGET_MS: 500, healthDisplayProbe: null, setTimeout, clearTimeout, Promise,
-      sessions: new Map(), os: { platform: () => 'darwin' }, healthState: { isRecovering: false }, browser: null,
-      process, _lastBrowserStopReason: null, getTotalTabCount: () => 0, userNavHealth: new Map(), FLY_MACHINE_ID: null,
-    });
-    for (let poll = 0; poll < 5; poll++) {
-      const res = response();
-      const pending = handler({}, res);
-      await jest.advanceTimersByTimeAsync(500);
-      await pending;
-      expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ ok: true }));
-    }
-    expect(refreshSharedParkDisplay).toHaveBeenCalledTimes(1);
-    settle(null);
-    await jest.advanceTimersByTimeAsync(0);
-    const res = response();
-    const pending = handler({}, res);
-    settle(null);
-    await jest.advanceTimersByTimeAsync(0);
-    await pending;
-    expect(refreshSharedParkDisplay).toHaveBeenCalledTimes(2);
-  } finally { jest.useRealTimers(); }
 });
 
 test('health reports strict headless identity visibility as disabled, not restart-required', async () => {
-  const refreshSharedParkDisplay = jest.fn(async () => null);
   const handler = route('get', '/health', {
     CONFIG: { sharedIdentityNames: ['identity'], sharedIdentityHeadlessOnly: true },
-    HEALTH_DISPLAY_BUDGET_MS: 500, healthDisplayProbe: null, setTimeout, clearTimeout, Promise,
-    refreshSharedParkDisplay, sharedParkDisplay: null,
     sessions: new Map([['identity', { sharedIdentity: true, headed: false }]]),
     os: { platform: () => 'darwin' }, healthState: { isRecovering: false }, browser: null,
     process, _lastBrowserStopReason: null, getTotalTabCount: () => 1, userNavHealth: new Map(), FLY_MACHINE_ID: null,
   });
   const res = response(); await handler({}, res);
   expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ ok: true, visibility: expect.objectContaining({
-    mode: 'disabled', parking: false, sameContextSessions: 0, restartRequiredSessions: 0,
+    mode: 'disabled', sameContextSessions: 0, restartRequiredSessions: 0,
   }) }));
-});
-
-test('failed topology discovery degrades explicitly rather than throwing during session creation', async () => {
-  const log = jest.fn();
-  const refresh = serverFunction('refreshSharedParkDisplay', { CONFIG: { parkDisplay: 'DeskPad' }, sharedParkDisplay: {}, parkDiscoverySequence: 0, appliedParkDiscovery: 0,
-    findParkDisplay: async () => { throw Error('display discovery timed out'); }, log });
-  await expect(refresh()).resolves.toBe(null);
-  expect(log).toHaveBeenCalledWith('warn', 'park display discovery failed', { error: 'display discovery timed out' });
-});
-
-test('a slow older discovery cannot reinstate disconnected topology over a newer result', async () => {
-  let oldResolve;
-  const findParkDisplay = jest.fn().mockImplementationOnce(() => new Promise(resolve => { oldResolve = resolve; })).mockResolvedValueOnce(null);
-  const refresh = serverFunction('refreshSharedParkDisplay', { CONFIG: { parkDisplay: 'DeskPad' }, sharedParkDisplay: {},
-    parkDiscoverySequence: 0, appliedParkDiscovery: 0, findParkDisplay, log: jest.fn() });
-  const old = refresh();
-  await expect(refresh()).resolves.toBe(null);
-  oldResolve({ park: {}, main: {} });
-  await expect(old).resolves.toBe(null);
 });
