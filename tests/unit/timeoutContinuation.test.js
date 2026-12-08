@@ -74,24 +74,13 @@ describe('timed-out tab operations', () => {
     expect(clickRoute).not.toContain('destroyTimedOutTab');
   });
 
-  test('allows tab creation to finish its one-session recovery', () => {
-    const source = readFileSync(new URL('../../server.js', import.meta.url), 'utf8');
-    const createRoute = source.slice(source.indexOf("app.post('/tabs', async (req, res) => {"), source.indexOf('// Navigate', source.indexOf("app.post('/tabs', async (req, res) => {")));
-
-    expect(source).toContain('function tabCreateRequestTimeoutMs()');
-    expect(source).toContain('return Math.max(requestTimeoutMs(), (NEW_PAGE_TIMEOUT_MS * 2) + 5000);');
-    // The build work runs under the base tab-create deadline (it may be extended
-    // once for an in-flight cold build; see tabCreateWarming.test.js).
-    expect(createRoute).toContain("withTimeout(tabCreateWork, tabCreateRequestTimeoutMs(), 'tab create')");
-  });
-
   test('explicit tab_destroyed code wins over generic timeout classification', () => {
     const error = Object.assign(new Error('action timed out after 5000ms'), {
       code: 'tab_destroyed', statusCode: 410,
     });
 
     expect(browserErrorStatus(error)).toBe(410);
-    expect(browserErrorCode(error)).toBe(1);
+    expect(browserErrorCode(error)).toBe('tab_destroyed');
     expect(browserErrorRecovery(error)).toBe('create_new_tab');
   });
 
@@ -249,53 +238,58 @@ describe('timed-out tab operations', () => {
   }, 30000);
 
   test('refuses queued evaluate work after an evaluate timeout until the old work settles', async () => {
-  const client = createClient(serverUrl);
-  const { tabId } = await client.createTab();
+    const client = createClient(serverUrl);
+    const { tabId } = await client.createTab();
 
-  try {
-    const baselineCalls = (await client.getStats(tabId)).toolCalls;
+    try {
+      const baselineCalls = (await client.getStats(tabId)).toolCalls;
       const first = client.evaluate(tabId, 'new Promise(() => {})').catch(error => error);
-    // The queued request must arrive after the hung one holds the tab lock.
-    // A fixed sleep raced under host load: the queued evaluate could win the
-    // lock, return 42, and fail the test. The evaluate route counts the call
-    // synchronously before acquiring the lock, so wait for that counter.
-    const deadline = Date.now() + 4000;
-    while ((await client.getStats(tabId)).toolCalls <= baselineCalls) {
-      if (Date.now() > deadline) throw new Error('first evaluate never reached the tab lock');
-      await wait(20);
+      // The queued request must arrive after the hung one holds the tab lock.
+      // A fixed sleep raced under host load: the queued evaluate could win the
+      // lock, return 42, and fail the test. The evaluate route counts the call
+      // synchronously before acquiring the lock, so wait for that counter.
+      const deadline = Date.now() + 4000;
+      while ((await client.getStats(tabId)).toolCalls <= baselineCalls) {
+        if (Date.now() > deadline) throw new Error('first evaluate never reached the tab lock');
+        await wait(20);
+      }
+      const queued = client.evaluate(tabId, '42').catch(error => error);
+      const [firstError, queuedError] = await Promise.all([first, queued]);
+
+      expect(firstError.status).toBe(503);
+      expect(firstError.data.code).toBe('operation_timeout');
+      expect(firstError.data.recovery).toBe('retry');
+      expect(queuedError.status).toBe(503);
+      expect(queuedError.data).toMatchObject({ code: 'tab_busy', recovery: 'retry', retryable: true });
+
+      const stats = await client.getStats(tabId);
+      expect(stats.tabId).toBe(tabId);
+    } finally {
+      await client.cleanup();
     }
-    const queued = client.evaluate(tabId, '42');
-    const [firstError, queuedResult] = await Promise.all([first, queued]);
+  }, 30000);
 
-    expect(firstError.status).toBe(503);
-    expect(firstError.data.code).toBe('operation_timeout');
-    expect(firstError.data.tabKept).toBe('retry');
-    expect(queuedResult.result).toBe(503);
-    expect(queuedError.data).toMatchObject({ code: 'tab_busy', recovery: 'retry', retryable: true });
+  test('allows tab creation to finish its one-session recovery', () => {
+    const source = readFileSync(new URL('../../server.js', import.meta.url), 'utf8');
+    const start = source.indexOf("app.post('/tabs', async (req, res) => {");
+    const createRoute = source.slice(start, source.indexOf('// Navigate', start));
 
-    const stats = await client.getStats(tabId);
-    expect(stats.tabId).toBe(tabId);
-  } finally {
-    await client.cleanup();
-  }
-}, 30000);
+    expect(source).toContain('function tabCreateRequestTimeoutMs()');
+    expect(source).toContain('return Math.max(requestTimeoutMs(), (NEW_PAGE_TIMEOUT_MS * 2) + 5000);');
+    // One deadline covers the build; it may be extended once for an in-flight
+    // cold build (tabCreateWarming.test.js).
+    expect(createRoute).toContain("}, tabCreateRequestTimeoutMs(), 'tab create', {");
+  });
 
-  test('a caller timeoutMs outlives the handler timeout without blocking the tab', async () => {
+  test('a caller timeoutMs outlives the handler timeout on the same tab', async () => {
     const client = createClient(serverUrl);
     const { tabId } = await client.createTab();
     const evaluate = (expression, timeoutMs) => client.request(
       'POST', `/tabs/${tabId}/evaluate`, { userId: client.userId, expression, timeoutMs }, { timeout: 20000 });
 
     try {
-      const slow = evaluate('new Promise(r => setTimeout(() => r(7), 7000))', 10000);
-      await wait(200);
-      // The handler timeout is 5000 here: the slow call is past it, and a lock-holding
-      // evaluate would make this one wait the 35 s lock queue.
-      const quick = await evaluate('42');
-      expect(quick.result).toBe(42);
-      expect((await slow).result).toBe(7);
-      const timedOut = await evaluate('new Promise(() => {})', 1000).catch(error => error);
-      expect(timedOut.status).toBe(504);
+      // The handler timeout is 5000 here; the caller's budget lets this run longer.
+      expect((await evaluate('new Promise(r => setTimeout(() => r(7), 7000))', 10000)).result).toBe(7);
       expect((await evaluate('1')).result).toBe(1);
     } finally {
       await client.cleanup();

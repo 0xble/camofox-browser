@@ -2857,6 +2857,9 @@ function tabNotFoundResponse(res, tabId) {
 // swaps a live replacement page into the same tabId under a NEW tabState, so a
 // late close event from the old page must not wipe the replacement tab.
 function deregisterClosedTab(tabState, page) {
+  // Server-initiated retirement quarantines the page before closing it and owns
+  // that tab's lock, accounting and events. Only a page-initiated close lands here.
+  if (isQuarantinedPage(page)) return;
   for (const [userId, session] of sessions) {
     if (session._closing) continue;
     for (const [listItemId, group] of session.tabGroups) {
@@ -6084,7 +6087,10 @@ app.post('/tabs/:tabId/click', async (req, res) => {
       
       const recoverForceClickFailure = async (locator) => {
         try {
-          await dispatchDomClick(locator);
+          // evaluate() has no timeout of its own; a blocked main thread would
+          // otherwise spend the whole handler budget here instead of reaching
+          // the bounded mouse-sequence fallback and its actionable 422.
+          await withTimeout(dispatchDomClick(locator), Math.max(500, Math.min(3000, remainingBudget())), 'DOM click fallback');
         } catch (domErr) {
           log('warn', 'DOM click fallback failed, trying mouse sequence', { error: domErr.message });
           await dispatchMouseSequence(locator);
@@ -8362,14 +8368,8 @@ app.get('/tabs/:tabId/stats', async (req, res) => {
  *                 type: integer
  *                 minimum: 1000
  *                 maximum: 900000
- *                 description: Deadline for this evaluate. Defaults to the handler timeout.
+ *                 description: Deadline for this evaluate. Defaults to the handler timeout. On timeout the tab is kept and returns 503 code=operation_timeout; it stays busy until the script settles.
  *     responses:
- *       504:
- *         description: The evaluate passed timeoutMs (code evaluate_timeout). The tab is kept and the script may still be running.
- *         content:
- *           application/json:
- *             schema:
- *               $ref: '#/components/schemas/Error'
  *       200:
  *         description: Evaluation result.
  *         content:
@@ -8439,12 +8439,8 @@ app.post('/tabs/:tabId/evaluate', express.json({ limit: CONFIG.evaluateMaxBodySi
       return res.status(409).json({ error: 'Protected evaluation refused or failed; rediscover before retrying.', code: 'payment_frame_binding' });
     }
     log('error', 'evaluate failed', { reqId: req.reqId, tabId: req.params.tabId, error: err.message });
-    if (isTimeoutError(err)) {
-      return res.status(504).json({
-        error: `${err.message}; the tab was kept and the script may still be running in the page`,
-        code: 'evaluate_timeout', retryable: false, tabKept: true,
-      });
-    }
+    // A timeout keeps the tab but holds its lock until the
+    // script settles: operation_timeout, then tab_busy for queued work (CAMOFOX-006).
     handleRouteError(err, req, res);
   }
 });

@@ -3548,7 +3548,7 @@
                     "type": "integer",
                     "minimum": 1000,
                     "maximum": 900000,
-                    "description": "Deadline for this evaluate. Defaults to the handler timeout."
+                    "description": "Deadline for this evaluate. Defaults to the handler timeout. On timeout the tab is kept and returns 503 code=operation_timeout; it stays busy until the script settles."
                   }
                 }
               }
@@ -3607,16 +3607,6 @@
           },
           "503": {
             "description": "Browser session expired; caller should retry to get a fresh session. For code=tab_busy, a previous operation is still settling (retryable=true, recovery=retry); retry the same tab after it settles. Past the 30 s abandoned deadline, input that never settled on a page left open for a possible human returns 410 code=tab_wedged (recovery=create_new_tab) instead; create a new tab.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "504": {
-            "description": "The evaluate passed timeoutMs (code evaluate_timeout). The tab is kept and the script may still be running.",
             "content": {
               "application/json": {
                 "schema": {

@@ -37,7 +37,7 @@ describe('evaluate route error handling', () => {
     const start = serverSource.indexOf("app.post('/tabs/:tabId/evaluate'");
     const section = serverSource.slice(start, serverSource.indexOf('\napp.', start + 1));
     expect(section).not.toContain('destroyTimedOutTab');
-    expect(section).toContain("code: 'evaluate_timeout'");
+    expect(section).toContain('handleRouteError(err, req, res)');
   });
 
   test('the idle reapers spare a tab while an evaluate runs', () => {

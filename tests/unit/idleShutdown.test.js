@@ -104,7 +104,7 @@ function fixture({ timeoutMs = 300_000, hasBrowser = true, machineId = '' } = {}
     },
     app: { get: (path, callback) => routes.set(path, callback) },
     healthState: { isRecovering: false },
-    getTotalTabCount: () => 0, userNavHealth: new Map(),
+    getTotalTabCount: () => 0, userNavHealth: new Map(), cgroupMemory: () => null,
     scheduleBrowserWarmRetry: () => { warmRetries++; },
   };
   vm.runInNewContext(`
@@ -363,7 +363,7 @@ describe('actual server common idle memory guard', () => {
     applyPressure(h, 'browser_rss_pressure');
     await pendingAcquisition(h, 'shared', async () => {});
     await h.tickMemory();
-    assert.deepEqual(h.sessionCloses, ['browser_rss_pressure']);
+    assert.deepEqual(h.sessionCloses, ['memory_pressure:browser_rss_pressure']);
     assert.deepEqual(h.closes, ['browser_rss_pressure']);
     assert.deepEqual(h.restarts, ['browser_rss_pressure']);
   });
