@@ -8427,11 +8427,16 @@ app.post('/tabs/:tabId/evaluate', express.json({ limit: CONFIG.evaluateMaxBodySi
     const { tabState } = found;
     tabState.toolCalls++; tabState.consecutiveFailures = 0;
 
-    const result = await withUserLimit(userId, () => withTabLock(
-      req.params.tabId,
-      () => evaluateOperation(tabState.page, req.body, { userId, tabId: req.params.tabId }),
-      timeoutMs,
-    ));
+    // The idle reapers count tool calls, not running scripts, so a running
+    // evaluate marks its tab busy until it settles or reaches its deadline.
+    const evaluate = () => {
+      const running = { until: Date.now() + timeoutMs };
+      (tabState.evaluating ??= new Set()).add(running);
+      return Promise.resolve()
+        .then(() => evaluateOperation(tabState.page, req.body, { userId, tabId: req.params.tabId }))
+        .finally(() => tabState.evaluating.delete(running));
+    };
+    const result = await withUserLimit(userId, () => withTabLock(req.params.tabId, evaluate, timeoutMs));
     log('info', 'evaluate', { reqId: req.reqId, tabId: req.params.tabId, userId, resultType: typeof result });
     res.json({ ok: true, result });
   } catch (err) {
@@ -9014,6 +9019,9 @@ setInterval(() => {
   const now = Date.now();
   for (const [userId, session] of Array.from(sessions.entries())) {
     if (session._closing || session.keepOpen) continue;
+    const evaluating = Array.from(session.tabGroups.values()).some((group) =>
+      Array.from(group.values()).some((tabState) => isEvaluating(tabState, now)));
+    if (evaluating) session.lastAccess = now;
     if (SESSION_TIMEOUT_MS > 0 && now - session.lastAccess > SESSION_TIMEOUT_MS) {
       session._closing = true;
       const idleMs = now - session.lastAccess;

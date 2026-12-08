@@ -44,8 +44,13 @@ describe('evaluate route error handling', () => {
     const tabReaper = serverSource.slice(serverSource.indexOf('// Per-tab inactivity reaper'));
     expect(tabReaper).toContain('if (!tabState._lastReaperCheck || isEvaluating(tabState, now)) {');
     const sessionReaper = serverSource.slice(serverSource.indexOf('// Cleanup stale sessions'));
-    expect(sessionReaper.indexOf('if (evaluating) session.lastAccess = now;'))
-      .toBeLessThan(sessionReaper.indexOf('SESSION_TIMEOUT_MS > 0 && now - session.lastAccess'));
+    const bump = sessionReaper.indexOf('if (evaluating) session.lastAccess = now;');
+    expect(bump).toBeGreaterThan(-1);
+    expect(bump).toBeLessThan(sessionReaper.indexOf('SESSION_TIMEOUT_MS > 0 && now - session.lastAccess'));
+    const start = serverSource.indexOf("app.post('/tabs/:tabId/evaluate'");
+    const route = serverSource.slice(start, serverSource.indexOf('\napp.', start + 1));
+    expect(route).toContain('(tabState.evaluating ??= new Set()).add(running);');
+    expect(route).toContain('.finally(() => tabState.evaluating.delete(running))');
   });
 
   test('evaluate during a navigation normalizes to 409 navigation_race', () => {
