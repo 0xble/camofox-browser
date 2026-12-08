@@ -48,6 +48,7 @@ async function fixture() {
     setTimeout, clearTimeout, clearInterval, sharedIdleInterval: null,
     server: { close: jest.fn() }, stopMemoryReporter() {}, sentryFlush: async () => {},
     process: { exit: jest.fn() },
+    CONFIG: { shutdownTimeoutMs: 45000, nativeMemRestartThresholdMb: 1e9 },
   };
   vm.runInNewContext(source.slice(source.indexOf('function clearSessionLocks('), source.indexOf('async function createSharedIdentityContext(')) +
     '\nlet shuttingDown = false;\n' + ['gracefulShutdown', 'restartBrowser', 'ensureBrowser'].map(serverFunction).join('\n') +

@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import express from 'express';
 import { handleTabTimeout } from '../../lib/tab-timeout.js';
-import { createPageRegistry, quarantinePage } from '../../lib/page-registry.js';
+import { createPageRegistry, quarantinePage, isQuarantinedPage } from '../../lib/page-registry.js';
 import { isDeadContextError, isTimeoutError, isTabLockQueueTimeout } from '../../lib/browser-errors.js';
 import { closeSessionOnce, hasSessionClose } from '../../lib/session-close.js';
 
@@ -56,7 +56,7 @@ async function fixture({ freshContext = false } = {}) {
     PAGE_CLOSE_TIMEOUT_MS: 100, PAGE_FORCE_CLOSE_TIMEOUT_MS: 25,
     TAB_LIVENESS_TIMEOUT_MS: 5, MAX_CONSECUTIVE_TIMEOUTS: 3,
     MAX_CONCURRENT_PER_USER: 4, NAVIGATE_TIMEOUT_MS: 1000,
-    normalizeUserId: String, quarantinePage, handleTabTimeout,
+    normalizeUserId: String, quarantinePage, isQuarantinedPage, handleTabTimeout,
     isDeadContextError, isTimeoutError, isTabLockQueueTimeout,
     tabLockTimeoutsTotal: { inc() {} }, refreshTabLockQueueDepth() {}, refreshActiveTabsGauge() {},
     tabsDestroyedTotal: { labels: reason => ({ inc: () => destroyed.push(reason) }) },
@@ -80,11 +80,12 @@ async function fixture({ freshContext = false } = {}) {
     } },
     getSession: async () => { sessions.set('owner', freshSession); return freshSession; },
     releasePageLease: (_session, lease) => releasedLeases.push(lease),
+    attachNavigationResponseTracker() {}, latestAgentTabId: () => null,
   };
   vm.runInNewContext(sourceBetween('class TabLock {', 'function findTabOwner(tabId)') + '\n' +
     ['findTab', 'findTabOwner', 'handleTimedOutTab', 'safePageClose', 'destroyUnresponsiveTab',
       'withUserLimit', 'createTabState', 'tabNotFoundResponse', 'releaseTabId', 'isProxyError',
-      'closeSession', 'clearSessionLocks'].map(serverFunction).join('\n') + '\n' +
+      'closeSession', 'clearSessionLocks', 'deregisterClosedTab', 'dropEmptyTabGroup'].map(serverFunction).join('\n') + '\n' +
     sourceBetween('async function closeSessionNow(', '\nasync function closeAllSessions(') +
     ';globalThis.run = withTabLock; globalThis.locks = tabLocks;', box);
   const registry = createPageRegistry({

@@ -51,7 +51,7 @@ function fixture({ legacy = false, global = false, headed = true } = {}) {
     MAX_TABS_PER_SESSION: global ? 10 : 3, MAX_TABS_GLOBAL: global ? 3 : 100,
     getTotalTabCount: () => [...session.tabGroups.values()].reduce((n, g) => n + g.size, 0),
     FLY_MACHINE_ID: null, normalizeUserId: String, getSession: async () => session,
-    withRequestDeadline, requestTimeoutMs: () => 1000, navigationRequestTimeoutMs: () => 1000, releasePageLease,
+    withRequestDeadline, requestTimeoutMs: () => 1000, tabCreateRequestTimeoutMs: () => 1000, sessionCreations: new Map(), TAB_CREATE_BUILD_EXTENSION_MS: 0, isTimeoutError: () => false, isTabCreateDeadlineTimeout: () => false,  navigationRequestTimeoutMs: () => 1000, releasePageLease,
     createPageWithRecoveryForUser: spy(async () => ({ session, page: newTab.page })),
     createLeasedPage: spy(async () => ({ page: newTab.page })),
     registerPage: (_session, _user, _page, key) => {
@@ -72,6 +72,7 @@ function fixture({ legacy = false, global = false, headed = true } = {}) {
     safeError: err => err.message, StaleRefsError: class extends Error {}, sentryCaptureException: () => {},
     hashIdentifier: () => null, actionFromReq: () => 'create',
     Date: class extends Date { static now() { return NOW; } }, URL,
+    cgroupMemory: () => null, memoryCapResponse: (res) => res.status(503).json({ code: 'memory_cap' }),
   };
   for (const [name, async] of [['sharedTabClosable', false], ['closeSharedTab', true], ['recycleIdleSharedTab', true],
     ['tabLimitError', false], ['sendError', false], ['sharedSessionExpiryEligible', false], ['cleanIdleSharedSessions', true]]) {

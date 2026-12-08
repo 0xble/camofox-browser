@@ -59,7 +59,7 @@ function fixture() {
     sharedIdentities: { closings: new Set() }, userConcurrency: new Map(), hasActivePageLeases: () => false,
   };
   vm.runInNewContext(source.slice(source.indexOf('class TabLock {'), source.indexOf('function findTabOwner(tabId)')) +
-    '\n' + ['handleTimedOutTab', 'safePageClose', 'destroyUnresponsiveTab', 'destroyTab', 'recycleOldestTab', 'closeSharedTab', 'identityBusy', 'withUserLimit'].map(serverFunction).join('\n') +
+    '\n' + ['handleTimedOutTab', 'safePageClose', 'destroyUnresponsiveTab', 'destroyTab', 'recycleOldestTab', 'closeSharedTab', 'identityBusy', 'withUserLimit', 'dropEmptyTabGroup'].map(serverFunction).join('\n') +
     ';globalThis.run = withTabLock; globalThis.timeout = withTimeout; globalThis.locks = tabLocks; globalThis.human = humanControlledTabs;', box);
   function route(declaration) {
     const start = source.indexOf(declaration);

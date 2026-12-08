@@ -54,7 +54,7 @@ describe('payment-frame evaluate transport (synthetic cross-origin Camoufox fixt
       findTab: (_session, id) => tabs.has(id) ? { tabState: { page: tabs.get(id), toolCalls: 0 } } : null,
       tabNotFoundResponse: res => res.status(404).json({ error: 'Tab not found' }),
       withUserLimit: (_id, work) => work(), withTabLock: (_id, work) => work(),
-      requestTimeoutMs: () => 30000, evaluateOperation: operation,
+      requestTimeoutMs: () => 30000, evaluateOperation: operation, EVALUATE_MAX_TIMEOUT_MS: 900000,
       log: (_level, _event, payload) => logs.push(payload),
       handleRouteError: (_err, _req, res) => res.status(500).json({ error: 'evaluation failed' }),
     });

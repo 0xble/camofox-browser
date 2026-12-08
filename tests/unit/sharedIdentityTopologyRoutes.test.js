@@ -75,6 +75,7 @@ test('health reports AppKit-hidden capability independently of liveness', async 
   const controller = { visible: new Map(), capability: () => ({ sameContextHandoff: true, failedWindows: 0 }) };
   const sessions = new Map([['hidden', { visibility: controller }], ['legacy', { sharedIdentity: true, headed: false }]]);
   const handler = route('get', '/health', {
+    cgroupMemory: () => null, memoryCapResponse: () => {},
     CONFIG: { sharedIdentityNames: ['identity'] },
     sessions, os: { platform: () => 'darwin' }, healthState: { isRecovering: false }, browser: null,
     process, _lastBrowserStopReason: null, getTotalTabCount: () => 2, userNavHealth: new Map(), FLY_MACHINE_ID: null,
@@ -90,6 +91,7 @@ test('health reports AppKit-hidden capability independently of liveness', async 
 
 test('health reports strict headless identity visibility as disabled, not restart-required', async () => {
   const handler = route('get', '/health', {
+    cgroupMemory: () => null, memoryCapResponse: () => {},
     CONFIG: { sharedIdentityNames: ['identity'], sharedIdentityHeadlessOnly: true },
     sessions: new Map([['identity', { sharedIdentity: true, headed: false }]]),
     os: { platform: () => 'darwin' }, healthState: { isRecovering: false }, browser: null,

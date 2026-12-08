@@ -61,7 +61,7 @@ function creationFixture() {
   const context = { pages: () => [page], on() {}, newPage: jest.fn(async () => page),
     get sharedIdentityVisibility() { if (expireOnVisibility) expired = true; return null; } };
   const deps = {
-    normalizeUserId: id => id, sessions: new Map(), sessionCreations: new Map(),
+    normalizeUserId: id => id, sessions: new Map(), sessionCreations: new Map(), sessionTeardowns: new Map(),
     sharedIdentityWindow: null, sharedIdentityLastUrls: new Map([['identity', 'https://healthy.test/restore']]),
     sharedIdentities: { failedClosures: new Set(), closings: new Set(), contexts: new Map([['identity', context]]),
       owns: () => true, open: async () => context },

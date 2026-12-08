@@ -25,7 +25,7 @@ const lifecycleSource = [
   extract(/^const INTENTIONAL_STOP_REASONS = new Set\([^\n]+\);$/gm, 'intentional stop reasons'),
   ...['scheduleBrowserIdleShutdown', 'clearBrowserIdleTimer', 'ensureBrowser',
     'normalizeUserId', 'getSession', 'closeBrowserFully'].map(serverFunction),
-  extract(/^\/\/ Idle memory pressure restart[\s\S]*?^setInterval\([\s\S]*?^\}, 30_000\);/gm, 'idle memory interval'),
+  extract(/^const MEM_PRESSURE_RESTART_COOLDOWN_MS = 120_000;\nlet _memPressureInFlight = false;\nsetInterval\(async \(\) => \{[\s\S]*?^\}, 30_000\);/gm, 'idle memory interval'),
   extract(/^app\.get\('\/health',[\s\S]*?^\}\);/gm, 'health route'),
 ].join('\n');
 
@@ -45,6 +45,7 @@ function fixture({ timeoutMs = 300_000, hasBrowser = true, machineId = '' } = {}
   const timers = new Map();
   const cleared = [];
   const closes = [];
+  const sessionCloses = [];
   const restarts = [];
   const sessions = new Map();
   const routes = new Map();
@@ -70,7 +71,7 @@ function fixture({ timeoutMs = 300_000, hasBrowser = true, machineId = '' } = {}
   const sandbox = {
     initialBrowser: hasBrowser ? browser : null,
     sessions, coalesceInflight, sharedIdentities, trackContextTracing() {},
-    sharedIdentityRequests: new Map(), sharedIdentityLastUrls: new Map(),
+    sharedIdentityRequests: new Map(), sharedIdentityLastUrls: new Map(), sessionTeardowns: new Map(),
     CONFIG: { browserIdleTimeoutMs: timeoutMs, sharedIdentityAliases: {},
       sharedIdentityNames: [], directIdentity: {}, browserRssRestartThresholdMb: 1000 },
     MAX_SESSIONS: 50, FLY_MACHINE_ID: machineId, NATIVE_MEM_RESTART_THRESHOLD_MB: 100,
@@ -88,6 +89,7 @@ function fixture({ timeoutMs = 300_000, hasBrowser = true, machineId = '' } = {}
       closes.push(reason);
       api.recordBrowserStopped(reason);
     },
+    closeAllSessions: async (reason) => { sessionCloses.push(reason); sessions.clear(); },
     launchBrowserInstance: () => { throw new Error('unexpected browser launch'); },
     setTimeout: (callback, ms) => {
       const id = ++timerId;
@@ -102,7 +104,7 @@ function fixture({ timeoutMs = 300_000, hasBrowser = true, machineId = '' } = {}
     },
     app: { get: (path, callback) => routes.set(path, callback) },
     healthState: { isRecovering: false },
-    getTotalTabCount: () => 0, userNavHealth: new Map(),
+    getTotalTabCount: () => 0, userNavHealth: new Map(), cgroupMemory: () => null,
     scheduleBrowserWarmRetry: () => { warmRetries++; },
   };
   vm.runInNewContext(`
@@ -111,6 +113,7 @@ function fixture({ timeoutMs = 300_000, hasBrowser = true, machineId = '' } = {}
     let browserLaunchPromise = null;
     let _browserClosePromise = null;
     let _lastBrowserStopReason = null;
+    let _lastBrowserRestartAt = null;
     let _nativeMemBaseline = null;
     const BROWSER_IDLE_TIMEOUT_MS = CONFIG.browserIdleTimeoutMs;
     ${lifecycleSource}
@@ -121,8 +124,10 @@ function fixture({ timeoutMs = 300_000, hasBrowser = true, machineId = '' } = {}
       recordBrowserStopped(reason) {
         browser = null;
         _lastBrowserStopReason = reason;
+        _lastBrowserRestartAt = Date.now();
         clearBrowserIdleTimer();
       },
+      restoreBrowser() { browser = initialBrowser; },
       get timer() { return browserIdleTimer; },
       get browser() { return browser; },
       get baseline() { return _nativeMemBaseline; },
@@ -134,7 +139,7 @@ function fixture({ timeoutMs = 300_000, hasBrowser = true, machineId = '' } = {}
   assert.equal(typeof memoryTick, 'function', 'actual memory callback must be captured');
   assert.equal(typeof routes.get('/health'), 'function', 'actual health route must be captured');
   return {
-    api, sessions, timers, cleared, closes, restarts, entered, barrier, context,
+    api, sessions, timers, cleared, closes, sessionCloses, restarts, entered, barrier, context,
     contextCalls, sharedIdentities, sharedIdentityRequests: sandbox.sharedIdentityRequests,
     async fire(id = api.timer) {
       const timer = timers.get(id);
@@ -317,12 +322,13 @@ describe('actual server idle shutdown', () => {
 
 describe('actual server common idle memory guard', () => {
   for (const cause of ['browser_rss_pressure', 'memory_pressure']) {
-    it(`still reclaims a truly-idle browser at the ${cause} threshold`, () => {
+    it(`still reclaims a truly-idle browser at the ${cause} threshold`, async () => {
       const h = fixture();
       applyPressure(h, cause);
-      h.tickMemory();
+      await h.tickMemory();
       assert.deepEqual(h.closes, [cause]);
       assert.deepEqual(h.restarts, [cause]);
+      assert.deepEqual(h.sessionCloses, []);
     });
 
     for (const kind of ['ordinary', 'shared']) {
@@ -330,45 +336,76 @@ describe('actual server common idle memory guard', () => {
         const h = fixture();
         applyPressure(h, cause);
         await pendingAcquisition(h, kind, async () => {
-          h.tickMemory();
+          await h.tickMemory();
           assert.deepEqual(h.closes, [], `${cause} guard must protect pending ${kind} acquisition`);
           assert.deepEqual(h.restarts, []);
           assert.ok(h.api.browser);
         });
-        h.tickMemory();
+        if (cause === 'browser_rss_pressure') {
+          // Upstream's active-phase RSS restart: published sessions are closed
+          // first, then the browser. Only the in-flight acquisition is protected.
+          await h.tickMemory();
+          assert.deepEqual(h.sessionCloses, ['memory_pressure:browser_rss_pressure']);
+          assert.deepEqual(h.closes, [cause]);
+          return;
+        }
+        await h.tickMemory();
         assert.deepEqual(h.closes, [], 'published session remains protected after settlement');
         h.sessions.clear();
-        h.tickMemory();
+        await h.tickMemory();
         assert.deepEqual(h.closes, [cause], 'settlement must permit later truly-idle pressure reclamation');
       });
     }
-
-    it(`${cause} preserves a published shared session`, async () => {
-      const h = fixture();
-      applyPressure(h, cause);
-      await pendingAcquisition(h, 'shared', async () => {});
-      h.tickMemory();
-      assert.deepEqual(h.closes, []);
-      assert.deepEqual(h.restarts, []);
-    });
   }
 
-  it('does not restart below either pressure threshold', () => {
+  it('browser_rss_pressure closes a published shared session before restarting', async () => {
     const h = fixture();
-    h.tickMemory();
+    applyPressure(h, 'browser_rss_pressure');
+    await pendingAcquisition(h, 'shared', async () => {});
+    await h.tickMemory();
+    assert.deepEqual(h.sessionCloses, ['memory_pressure:browser_rss_pressure']);
+    assert.deepEqual(h.closes, ['browser_rss_pressure']);
+    assert.deepEqual(h.restarts, ['browser_rss_pressure']);
+  });
+
+  it('memory_pressure preserves a published shared session', async () => {
+    const h = fixture();
+    applyPressure(h, 'memory_pressure');
+    await pendingAcquisition(h, 'shared', async () => {});
+    await h.tickMemory();
+    assert.deepEqual(h.closes, []);
+    assert.deepEqual(h.restarts, []);
+    assert.deepEqual(h.sessionCloses, []);
+  });
+
+  it('a pressure restart starts the cooldown, so the next tick cannot restart again', async () => {
+    const h = fixture();
+    applyPressure(h, 'browser_rss_pressure');
+    await h.tickMemory();
+    assert.deepEqual(h.closes, ['browser_rss_pressure']);
+    // The browser is gone after the restart; bring it back and press again.
+    h.api.restoreBrowser();
+    h.setBrowserRssMb(1000);
+    await h.tickMemory();
+    assert.deepEqual(h.closes, ['browser_rss_pressure'], 'cooldown suppresses a second restart');
+  });
+
+  it('does not restart below either pressure threshold', async () => {
+    const h = fixture();
+    await h.tickMemory();
     assert.equal(h.api.baseline, 100);
     h.setNativeMb(199);
     h.setBrowserRssMb(999);
-    h.tickMemory();
+    await h.tickMemory();
     assert.deepEqual(h.closes, []);
     assert.deepEqual(h.restarts, []);
   });
 
-  it('does not restart without a browser', () => {
+  it('does not restart without a browser', async () => {
     const h = fixture({ hasBrowser: false });
     h.setNativeMb(1000);
     h.setBrowserRssMb(2000);
-    h.tickMemory();
+    await h.tickMemory();
     assert.deepEqual(h.closes, []);
     assert.deepEqual(h.restarts, []);
   });

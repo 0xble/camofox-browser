@@ -268,4 +268,54 @@ describe('timed-out tab operations', () => {
       await client.cleanup();
     }
   }, 30000);
+
+  test('allows tab creation to finish its one-session recovery', () => {
+    const source = readFileSync(new URL('../../server.js', import.meta.url), 'utf8');
+    const start = source.indexOf("app.post('/tabs', async (req, res) => {");
+    const createRoute = source.slice(start, source.indexOf('// Navigate', start));
+
+    expect(source).toContain('function tabCreateRequestTimeoutMs()');
+    expect(source).toContain('return Math.max(requestTimeoutMs(), (NEW_PAGE_TIMEOUT_MS * 2) + 5000);');
+    // One deadline covers the build; it may be extended once for an in-flight
+    // cold build (tabCreateWarming.test.js).
+    expect(createRoute).toContain("}, tabCreateRequestTimeoutMs(), 'tab create', {");
+  });
+
+  test('a caller timeoutMs outlives the handler timeout on the same tab', async () => {
+    const client = createClient(serverUrl);
+    const { tabId } = await client.createTab();
+    const evaluate = (expression, timeoutMs) => client.request(
+      'POST', `/tabs/${tabId}/evaluate`, { userId: client.userId, expression, timeoutMs }, { timeout: 20000 });
+
+    try {
+      // The handler timeout is 5000 here; the caller's budget lets this run longer.
+      expect((await evaluate('new Promise(r => setTimeout(() => r(7), 7000))', 10000)).result).toBe(7);
+      expect((await evaluate('1')).result).toBe(1);
+    } finally {
+      await client.cleanup();
+    }
+  }, 30000);
+
+  test('rejects a timeoutMs outside 1000..900000', async () => {
+    const client = createClient(serverUrl);
+    const { tabId } = await client.createTab();
+
+    try {
+      for (const timeoutMs of [999, 900001, 'soon', 1500.5]) {
+        const error = await client.request(
+          'POST', `/tabs/${tabId}/evaluate`, { userId: client.userId, expression: '1', timeoutMs }).catch(e => e);
+        expect(error.status).toBe(400);
+      }
+    } finally {
+      await client.cleanup();
+    }
+  }, 30000);
+
+  test('reports the cgroup memory reading on /health', async () => {
+    const health = await (await fetch(`${serverUrl}/health`)).json();
+    const cgroup = health.memory.cgroup;
+    if (cgroup === null) return; // not on cgroup v2
+    expect(Number.isInteger(cgroup.usedMb)).toBe(true);
+    expect(typeof cgroup.atCap).toBe('boolean');
+  });
 });

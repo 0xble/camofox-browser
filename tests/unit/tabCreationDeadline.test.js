@@ -35,7 +35,11 @@ function fixture({ initialSession, pendingPage, navigation, url = 'https://fixtu
     app: { post: (_path, callback) => { handler = callback; } },
     FLY_MACHINE_ID: null, MAX_TABS_PER_SESSION: atCapacity === 'session' ? 1 : 10, MAX_TABS_GLOBAL: atCapacity === 'global' ? 1 : 30,
     sessions, normalizeUserId: value => value,
-    withRequestDeadline, requestTimeoutMs: () => 10,
+    withRequestDeadline, requestTimeoutMs: () => 10, tabCreateRequestTimeoutMs: () => 10,
+    sessionCreations: new Map(), TAB_CREATE_BUILD_EXTENSION_MS: 30000,
+    cgroupMemory: () => null, memoryCapResponse: () => { throw new Error('unexpected memory cap'); },
+    isTabCreateDeadlineTimeout: runInNewContext(`(${source.slice(source.indexOf('function isTabCreateDeadlineTimeout('), source.indexOf('// The service cgroup'))})`,
+      { isTimeoutError }),
     navigationRequestTimeoutMs: () => 10,
     getSession: jest.fn(() => initialSession?.promise || Promise.resolve(session)),
     withTabLock: async (_tabId, operation) => operation(),
@@ -66,7 +70,7 @@ function fixture({ initialSession, pendingPage, navigation, url = 'https://fixtu
     handleRouteError: (error, _req, res) => res.status(error.statusCode || 500).json({ code: error.code, error: error.message }),
   };
   runInNewContext(route, scope);
-  const res = { statusCode: 200, status(code) { this.statusCode = code; return this; }, json(body) { this.body = body; } };
+  const res = { statusCode: 200, headers: {}, set(name, value) { this.headers[name] = value; return this; }, status(code) { this.statusCode = code; return this; }, json(body) { this.body = body; } };
   return { scope, session, page, closePage, destroySession, emitted, logs, res,
     run: () => handler({ body: { userId: 'shared', sessionKey: 'new-task', ...(!omitUrl && { url }) } }, res) };
 }

@@ -13,16 +13,22 @@ Compare both native launch paths and shared page-creation recovery with upstream
 - **Status:** Active. Installation and runtime verification remain separate.
 - **Behavior:** both launch paths enable native mouse humanization on macOS
   only when the selected engine metadata is at least `v158.0.1-beta.41`; old
-  or unknown macOS engines fail closed with one warning. Other platforms keep
-  humanization enabled. The source/CI pin is `v158.0.1-beta.41`. This supersedes
+  or unknown macOS engines fail closed with one warning, and a version without
+  a patch component (`159.0`) reads as `159.0.0`. Other platforms keep
+  humanization enabled. The source/CI pin is `v159.0-beta.43`. This supersedes
   the macOS workaround for `v152.0.4-beta.30`; it does not remove page-creation
   recovery. Shared page-creation failures never destroy other tasks' identity
   tabs. Request deadlines fence late continuations and close late pages.
 - **Engine evidence:** upstream [6e994b9](https://github.com/daijro/camoufox/commit/6e994b9b16ce8925b6ad8c47b7a3299efb205ea4)
   fixes chrome/content boundary-row acknowledgements (#751/#752), released via
   [PR #756](https://github.com/daijro/camoufox/pull/756), merge `35b45c1`.
-  The engine also bounds a missed acknowledgement at 5 s. The locked
-  `camoufox-js@0.11.5` launches beta.41; v156 is not compatible.
+  The engine also bounds a missed acknowledgement at 5 s. Upstream
+  [daijro/camoufox#1093](https://github.com/daijro/camoufox/pull/1093), first
+  shipped in `v159.0-beta.43`, stops Juggler waiting for `TabSwitchDone` on a
+  process-global chain before a native input slot's budget starts, so a popup
+  closed mid-switch no longer wedges every later mouse event in the browser.
+  `tests/e2e/popupInputWedge.test.js` is that fix's regression. The locked
+  `camoufox-js@0.11.5` launches beta.43 and beta.41; v156 is not compatible.
 - **Disposable macOS acceptance:** beta.41 humanized first clicks passed 5/5
   within 2 s (695–1201 ms). Beta.30 missed 1/5 mid-page trials at the 2 s
   bound and wedged in 5/12 top-edge trials at an 8 s bound; beta.41 passed

@@ -51,11 +51,12 @@ async function fixture(sharedIdentity, visibility = false) {
   };
   const box = {
     acquirePageLease, releasePageLease, setLeasedPage,
-    sessions, normalizeUserId: id => id, sessionCreations: new Map(), sessionLifecycleGeneration: 0,
+    sessions, normalizeUserId: id => id, sessionCreations: new Map(), sessionTeardowns: new Map(), sessionLifecycleGeneration: 0,
     sharedIdentities: { owns: () => sharedIdentity, open: async () => context, closings: new Set(), failedClosures: new Set() },
     ensureBrowser: async () => ({ newContext: async () => context }),
     coalesceInflight: (_map, _key, operation) => operation(), MAX_SESSIONS: 10, FLY_MACHINE_ID: null,
     CONFIG: {}, proxyPool: null, browserLaunchProxy: null, sharedIdentityLastUrls: new Map(),
+    cgroupMemory: () => null, memoryCapResponse: () => {},
     contextIdentityOptions: () => ({}), trackContextTracing() {},
     pluginEvents: { emit(event, payload) { if (event === 'tab:created') created.push(payload); }, emitAsync: async () => {} },
     registerSharedIdentityPage: registry.registerSharedIdentityPage,
@@ -323,7 +324,7 @@ it('ordinary POST /tabs announces one final task-owned creation, not provisional
   let handler;
   Object.assign(f.box, {
     app: { post: (_path, callback) => { handler = callback; } },
-    MAX_TABS_PER_SESSION: 100, MAX_TABS_GLOBAL: 100, getTotalTabCount: () => 1, requestTimeoutMs: () => 1000,
+    MAX_TABS_PER_SESSION: 100, MAX_TABS_GLOBAL: 100, getTotalTabCount: () => 1, requestTimeoutMs: () => 1000, tabCreateRequestTimeoutMs: () => 1000, TAB_CREATE_BUILD_EXTENSION_MS: 0, isTimeoutError: () => false, isTabCreateDeadlineTimeout: () => false, 
     withRequestDeadline: callback => callback(new AbortController().signal),
     createPageWithRecoveryForUser: async () => ({ session: f.session, ...await f.box.createLeasedPage(f.session) }),
     handleRouteError: error => { throw error; },
