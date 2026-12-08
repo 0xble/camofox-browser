@@ -101,7 +101,7 @@ function fixture({ timeoutMs = 300_000, hasBrowser = true, machineId = '' } = {}
       memoryTick = callback;
     },
     app: { get: (path, callback) => routes.set(path, callback) },
-    healthState: { isRecovering: false }, sharedParkDisplay: null,
+    healthState: { isRecovering: false },
     getTotalTabCount: () => 0, userNavHealth: new Map(),
     scheduleBrowserWarmRetry: () => { warmRetries++; },
   };

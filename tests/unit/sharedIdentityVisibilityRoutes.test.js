@@ -124,7 +124,7 @@ test.each([[null, false], ['B', false], [null, true], ['B', true]])(
     const page = { state: 'unsaved' };
     const session = { visibility, headed: false, tabGroups: new Map([['caller', new Map([['B', { page }]])]]) };
     const closeSession = jest.fn(), identityBusy = jest.fn(() => false), wakes = [];
-    const releaseIdentity = serverFunction('releaseIdentity', { sessions, sessionCreations, sharedParkDisplay: {},
+    const releaseIdentity = serverFunction('releaseIdentity', { sessions, sessionCreations,
       findTab: (_session, id) => id === 'B' ? { tabState: { page } } : null,
       closeSession, identityBusy, setTimeout: fn => wakes.push(fn) });
     const result = releaseIdentity('identity', { tabId, headedOnly });
@@ -148,11 +148,11 @@ test('background release without tabId succeeds and always recomputes headed fro
   expect(visibility.release).toHaveBeenCalledWith({ all: false, page: undefined });
   expect(session.headed).toBe(false);
   visible.set(3, { windowId: 3, tabId: 3 }); visible.set(4, { windowId: 4, tabId: 4 });
-  visibility.release.mockImplementationOnce(async () => { visible.delete(4); throw new Error('1 of 2 window park operations failed'); });
+  visibility.release.mockImplementationOnce(async () => { visible.delete(4); throw new Error('1 of 2 app hide operations failed'); });
   session.headed = false;
   await expect(releaseIdentity('identity', { all: true })).rejects.toThrow('1 of 2');
   expect(session.headed).toBe(true);
-  visibility.release.mockImplementationOnce(async () => { visible.clear(); throw new Error('1 of 1 window park operations failed'); });
+  visibility.release.mockImplementationOnce(async () => { visible.clear(); throw new Error('1 of 1 app hide operations failed'); });
   await expect(releaseIdentity('identity', { all: true })).rejects.toThrow();
   expect(session.headed).toBe(false);
 });

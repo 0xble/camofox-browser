@@ -21,7 +21,7 @@ function response() {
   return res;
 }
 
-test.each(['tab-a', null])('no-park release (%s) preserves idle sibling input instead of closing the context', async tabId => {
+test.each(['tab-a', null])('legacy release (%s) preserves idle sibling input instead of closing the context', async tabId => {
   const a = { isClosed: () => false, url: () => 'https://form.test/a', input: 'unsaved A' };
   const b = { isClosed: () => false, url: () => 'https://form.test/b', input: 'unsaved B' };
   const context = { pages: () => [a, b], close: jest.fn() };
