@@ -4804,7 +4804,12 @@ app.post('/tabs/:tabId/handoff', async (req, res) => {
  *             schema:
  *               $ref: '#/components/schemas/Error'
  *       503:
- *         description: Page creation unavailable or request deadline exceeded. Shared identity tabs are preserved; abandoned new pages are closed. For code=tab_busy, a previous operation is still settling (retryable=true, recovery=retry); retry the same tab after it settles. Past the 30 s abandoned deadline, input that never settled on a page left open for a possible human returns 410 code=tab_wedged (recovery=create_new_tab) instead; create a new tab.
+ *         headers:
+ *           Retry-After:
+ *             schema:
+ *               type: integer
+ *             description: Seconds to wait before retrying (present for code=tab_create_warming).
+ *         description: Page creation unavailable or request deadline exceeded. A cold-starting browser whose coalesced context build outlived the deadline returns code=tab_create_warming (retryable=true, recovery=retry); honor Retry-After. Shared identity tabs are preserved; abandoned new pages are closed. For code=tab_busy, a previous operation is still settling (retryable=true, recovery=retry); retry the same tab after it settles. Past the 30 s abandoned deadline, input that never settled on a page left open for a possible human returns 410 code=tab_wedged (recovery=create_new_tab) instead; create a new tab.
  *         content:
  *           application/json:
  *             schema:
@@ -5811,6 +5816,8 @@ app.get('/tabs/:tabId/ax', async (req, res) => {
  *           application/json:
  *             schema:
  *               $ref: '#/components/schemas/Error'
+ *       410: { description: "Tab was retired by timeout recovery or is no longer available (code=tab_destroyed, retryable=true, recovery=create_new_tab); create a new tab instead of retrying this tab." }
+ *       503: { description: "For code=tab_busy, a previous operation is still settling (retryable=true, recovery=retry); retry the same tab after it settles. Past the 30 s abandoned deadline, input that never settled on a page left open for a possible human returns 410 code=tab_wedged (recovery=create_new_tab) instead; create a new tab." }
  */
 app.get('/tabs/:tabId/actionables', async (req, res) => {
   try {
@@ -5888,6 +5895,8 @@ app.get('/tabs/:tabId/actionables', async (req, res) => {
  *           application/json:
  *             schema:
  *               $ref: '#/components/schemas/Error'
+ *       410: { description: "Tab was retired by timeout recovery or is no longer available (code=tab_destroyed, retryable=true, recovery=create_new_tab); create a new tab instead of retrying this tab." }
+ *       503: { description: "For code=tab_busy, a previous operation is still settling (retryable=true, recovery=retry); retry the same tab after it settles. Past the 30 s abandoned deadline, input that never settled on a page left open for a possible human returns 410 code=tab_wedged (recovery=create_new_tab) instead; create a new tab." }
  */
 app.get('/tabs/:tabId/tables/:tableId/rows', async (req, res) => {
   try {
@@ -6435,6 +6444,8 @@ app.post('/tabs/:tabId/click', async (req, res) => {
  *           application/json:
  *             schema:
  *               $ref: '#/components/schemas/Error'
+ *       410: { description: "Tab was retired by timeout recovery or is no longer available (code=tab_destroyed, retryable=true, recovery=create_new_tab); create a new tab instead of retrying this tab." }
+ *       503: { description: "For code=tab_busy, a previous operation is still settling (retryable=true, recovery=retry); retry the same tab after it settles. Past the 30 s abandoned deadline, input that never settled on a page left open for a possible human returns 410 code=tab_wedged (recovery=create_new_tab) instead; create a new tab." }
  */
 app.post('/tabs/:tabId/drag', async (req, res) => {
   const tabId = req.params.tabId;
@@ -7226,12 +7237,8 @@ app.post('/tabs/:tabId/scroll', async (req, res) => {
  *           application/json:
  *             schema:
  *               $ref: '#/components/schemas/Error'
- *       410:
- *         description: Tab was destroyed.
- *         content:
- *           application/json:
- *             schema:
- *               $ref: '#/components/schemas/Error'
+ *       410: { description: "Tab was retired by timeout recovery or is no longer available (code=tab_destroyed, retryable=true, recovery=create_new_tab); create a new tab instead of retrying this tab." }
+ *       503: { description: "For code=tab_busy, a previous operation is still settling (retryable=true, recovery=retry); retry the same tab after it settles. Past the 30 s abandoned deadline, input that never settled on a page left open for a possible human returns 410 code=tab_wedged (recovery=create_new_tab) instead; create a new tab." }
  */
 app.post('/tabs/:tabId/activate', async (req, res) => {
   const tabId = req.params.tabId;
@@ -7346,6 +7353,8 @@ app.post('/tabs/:tabId/activate', async (req, res) => {
  *           application/json:
  *             schema:
  *               $ref: '#/components/schemas/Error'
+ *       410: { description: "Tab was retired by timeout recovery or is no longer available (code=tab_destroyed, retryable=true, recovery=create_new_tab); create a new tab instead of retrying this tab." }
+ *       503: { description: "For code=tab_busy, a previous operation is still settling (retryable=true, recovery=retry); retry the same tab after it settles. Past the 30 s abandoned deadline, input that never settled on a page left open for a possible human returns 410 code=tab_wedged (recovery=create_new_tab) instead; create a new tab." }
  */
 app.post('/tabs/:tabId/mouse-wheel', async (req, res) => {
   try {
@@ -7492,6 +7501,8 @@ app.post('/tabs/:tabId/mouse-wheel', async (req, res) => {
  *           application/json:
  *             schema:
  *               $ref: '#/components/schemas/Error'
+ *       410: { description: "Tab was retired by timeout recovery or is no longer available (code=tab_destroyed, retryable=true, recovery=create_new_tab); create a new tab instead of retrying this tab." }
+ *       503: { description: "For code=tab_busy, a previous operation is still settling (retryable=true, recovery=retry); retry the same tab after it settles. Past the 30 s abandoned deadline, input that never settled on a page left open for a possible human returns 410 code=tab_wedged (recovery=create_new_tab) instead; create a new tab." }
  */
 app.post('/tabs/:tabId/init-script', authMiddleware(), express.json({ limit: '256kb' }), async (req, res) => {
   try {

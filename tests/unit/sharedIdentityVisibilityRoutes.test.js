@@ -68,7 +68,7 @@ test.each([false, true])('last-URL restoration respects the parked page factory 
   const urls = new Map([['identity', 'https://fixture.test/previous']]);
   const registerSharedIdentityPage = jest.fn();
   const getSession = serverFunction('getSession', {
-    normalizeUserId: String, sessions: new Map(), sessionCreations: new Map(),
+    normalizeUserId: String, sessions: new Map(), sessionCreations: new Map(), sessionTeardowns: new Map(),
     sharedIdentities: { failedClosures: new Set(), closings: new Set(), owns: () => true, open: async () => context },
     coalesceInflight: (_map, _key, operation) => operation(), MAX_SESSIONS: 10, FLY_MACHINE_ID: '',
     proxyPool: null, browserLaunchProxy: null, CONFIG: {}, contextIdentityOptions: () => ({}), trackContextTracing() {},
@@ -93,7 +93,7 @@ test('a parked createPage rejection during last-URL restore still yields a usabl
   const urls = new Map([['identity', 'https://fixture.test/previous']]);
   const sessions = new Map(), log = jest.fn(), registerSharedIdentityPage = jest.fn();
   const getSession = serverFunction('getSession', {
-    normalizeUserId: String, sessions, sessionCreations: new Map(),
+    normalizeUserId: String, sessions, sessionCreations: new Map(), sessionTeardowns: new Map(),
     sharedIdentities: { failedClosures: new Set(), closings: new Set(), owns: () => true, open: async () => context, contexts: new Map([['identity', context]]) },
     coalesceInflight: (_map, _key, operation) => operation(), MAX_SESSIONS: 10, FLY_MACHINE_ID: '',
     proxyPool: null, browserLaunchProxy: null, CONFIG: {}, contextIdentityOptions: () => ({}), trackContextTracing() {},

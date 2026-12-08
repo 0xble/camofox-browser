@@ -324,7 +324,7 @@ it('ordinary POST /tabs announces one final task-owned creation, not provisional
   let handler;
   Object.assign(f.box, {
     app: { post: (_path, callback) => { handler = callback; } },
-    MAX_TABS_PER_SESSION: 100, MAX_TABS_GLOBAL: 100, getTotalTabCount: () => 1, requestTimeoutMs: () => 1000,
+    MAX_TABS_PER_SESSION: 100, MAX_TABS_GLOBAL: 100, getTotalTabCount: () => 1, requestTimeoutMs: () => 1000, tabCreateRequestTimeoutMs: () => 1000, TAB_CREATE_BUILD_EXTENSION_MS: 0, isTimeoutError: () => false, isTabCreateDeadlineTimeout: () => false, 
     withRequestDeadline: callback => callback(new AbortController().signal),
     createPageWithRecoveryForUser: async () => ({ session: f.session, ...await f.box.createLeasedPage(f.session) }),
     handleRouteError: error => { throw error; },

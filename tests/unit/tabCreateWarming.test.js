@@ -79,28 +79,39 @@ describe('POST /tabs cold-start deadline handling', () => {
       expect(source).toContain('const TAB_CREATE_BUILD_EXTENSION_MS = 30000;');
     });
 
-    test('extension fires only when a build is in flight for this user', () => {
-      expect(createRoute).toContain('sessionCreations.has(tabCreateKey)');
-      expect(createRoute).toContain('isTabCreateDeadlineTimeout(deadlineErr) && sessionCreations.has(tabCreateKey)');
+    test('extension fires only while this request waits on a coalesced session build', () => {
+      // The fork routes the deadline through withRequestDeadline, which asks
+      // extendWhile once when the base budget expires.
+      expect(createRoute).toContain('extendWhile: () => {');
+      expect(createRoute).toContain("if (stage !== 'session' || !sessionCreations.has(tabCreateKey)) return false;");
+      expect(createRoute).toContain('extensionMs: TAB_CREATE_BUILD_EXTENSION_MS,');
     });
 
-    test('extension re-awaits the SAME build promise (no second, racing build)', () => {
-      // Both the base deadline and the extension wrap the single tabCreateWork
-      // promise; a new build would corrupt coalescing.
-      expect(createRoute).toContain('const tabCreateWork = (async () => {');
-      expect(createRoute).toContain('withTimeout(tabCreateWork, tabCreateRequestTimeoutMs(), \'tab create\')');
-      expect(createRoute).toContain('withTimeout(tabCreateWork, TAB_CREATE_BUILD_EXTENSION_MS, \'tab create\')');
+    test('extension keeps the SAME operation running (no second, racing build)', async () => {
+      const { withRequestDeadline } = await import('../../lib/request-deadline.js');
+      let starts = 0;
+      let asked = 0;
+      const result = await withRequestDeadline(async () => {
+        starts++;
+        await new Promise(resolve => setTimeout(resolve, 15));
+        return 'built';
+      }, 5, 'tab create', { extendWhile: () => { asked++; return true; }, extensionMs: 50 });
+      expect(result).toBe('built');
+      expect(starts).toBe(1);
+      expect(asked).toBe(1);
     });
 
-    test('extension happens at most once; otherwise the original error propagates', () => {
-      // The else branch rethrows so a stuck navigation (no build in flight) still
-      // times out at the base budget and is NOT extended.
-      const tryBlock = createRoute.slice(createRoute.indexOf('} catch (deadlineErr) {'));
-      expect(tryBlock).toContain('} else {');
-      expect(tryBlock).toContain('throw deadlineErr;');
-      // Only one extension withTimeout call exists inside the catch.
-      const extensionCalls = tryBlock.match(/TAB_CREATE_BUILD_EXTENSION_MS, 'tab create'/g) || [];
-      expect(extensionCalls.length).toBe(1);
+    test('extension happens at most once; otherwise the original deadline fires', async () => {
+      const { withRequestDeadline } = await import('../../lib/request-deadline.js');
+      const never = () => new Promise(() => {});
+      let asked = 0;
+      await expect(withRequestDeadline(never, 5, 'tab create', {
+        extendWhile: () => { asked++; return true; }, extensionMs: 5,
+      })).rejects.toThrow('tab create timed out after 10ms');
+      expect(asked).toBe(1);
+      await expect(withRequestDeadline(never, 5, 'tab create', {
+        extendWhile: () => false, extensionMs: 50,
+      })).rejects.toThrow('tab create timed out after 5ms');
     });
 
     test('an exceeded extension falls back to Part A (the extension uses the same label)', () => {

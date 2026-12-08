@@ -40,7 +40,7 @@ function fixture({ parked = true } = {}) {
     UNAVAILABLE_IDENTITY_CLOSE_REASONS: new Set(['shutdown', 'admin_stop', 'browser_restart', 'browser_disconnected']),
     CONFIG: { hiddenTabIdleMin: 0, sharedTabIdleMin: 0, headedIdleReleaseMin: 0, hiddenSessionIdleMin: 120 },
     sharedIdentityIdlePolicy: createSharedIdentityIdlePolicy({ readIdleSeconds: async () => 0, clock: () => 121 * 60_000 }),
-    sharedIdentityRequests: new Map(), sessionCreations: new Map(), identityTransitions: new Map(),
+    sharedIdentityRequests: new Map(), sessionCreations: new Map(), sessionTeardowns: new Map(), identityTransitions: new Map(),
     userConcurrency: new Map(), tabLocks: new Map(), humanControlledTabs: new Set(), hasActivePageLeases,
     sharedIdentityLastUrls: new Map(), normalizeUserId: String, closeSessionOnce,
     clearSessionLocks: jest.fn(), clearSessionDownloads: jest.fn(async () => {}), refreshActiveTabsGauge: jest.fn(), log: jest.fn(),

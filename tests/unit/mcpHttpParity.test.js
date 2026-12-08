@@ -51,6 +51,13 @@ const INFRA_HTTP_ONLY = new Set([
   'POST /navigate',
   'GET /snapshot',
   'POST /tabs/open',
+  // Fork-only shared-identity and human-handoff controls. They operate a
+  // person's visible browser window, not an agent browser action.
+  'GET /browser/identities',
+  'POST /browser/identities/{userId}/open',
+  'POST /browser/identities/{userId}/focus',
+  'POST /browser/identities/{userId}/release',
+  'POST /tabs/{tabId}/handoff',
 ]);
 
 // Browser-action endpoints that predate the shared contract. Known parity

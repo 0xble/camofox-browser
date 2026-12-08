@@ -495,6 +495,7 @@ test('creating a task tab makes untargeted app-hidden focus select it rather tha
     withRequestDeadline: operation => operation(new AbortController().signal), getSession: async () => session,
     getTotalTabCount: () => 2, createPageWithRecoveryForUser: async () => ({ session, page, lease: {} }),
     registerPage, releasePageLease() {}, refreshActiveTabsGauge() {}, pluginEvents: { emit() {} }, log() {}, requestTimeoutMs: () => 1000,
+    tabCreateRequestTimeoutMs: () => 1000, sessionCreations: new Map(), TAB_CREATE_BUILD_EXTENSION_MS: 0, isTimeoutError: () => false, isTabCreateDeadlineTimeout: () => false, 
     cgroupMemory: () => null, memoryCapResponse: () => {},
     handleRouteError: (err, _req, res) => res.json({ error: err.message, code: err.code }),
   });
