@@ -1,6 +1,30 @@
 import { jest, test, expect } from '@jest/globals';
-import { createDarwinIdentityVisibility } from '../../lib/darwin-identity-visibility.js';
+import { createDarwinIdentityVisibility, setDarwinAppHidden } from '../../lib/darwin-identity-visibility.js';
 import { isQuarantinedPage } from '../../lib/page-registry.js';
+
+test('uses Launch Services hide requests for fast native app hiding', async () => {
+  const execute = jest.fn(async (file, args) => {
+    if (file !== '/usr/bin/lsappinfo') throw new Error(`unexpected executable ${file}`);
+    if (args[0] === 'send') return { stdout: '', stderr: '' };
+    if (args[0] === 'info') return { stdout: '"Camoufox" ASN:0x0-0x1234: (hidden)\n', stderr: '' };
+    if (args[0] === 'front') return { stdout: 'ASN:0x0-0x5678:\n', stderr: '' };
+    throw new Error(`unexpected args ${args.join(' ')}`);
+  });
+
+  await expect(setDarwinAppHidden(1234, true, { execute })).resolves.toEqual({ hidden: true, active: false });
+  expect(execute).toHaveBeenNthCalledWith(1, '/usr/bin/lsappinfo', ['send', 'hideRequest', '-asn', '#1234'], expect.any(Object));
+  expect(execute).toHaveBeenCalledWith('/usr/bin/lsappinfo', ['info', '#1234'], expect.any(Object));
+  expect(execute).toHaveBeenCalledWith('/usr/bin/lsappinfo', ['front'], expect.any(Object));
+});
+
+test('reads active state from the Launch Services front application', async () => {
+  const execute = jest.fn(async (_file, args) => ({
+    stdout: args[0] === 'info' ? '"Camoufox" ASN:0x0-0x1234:\n' : 'ASN:0x0-0x1234:\n',
+    stderr: '',
+  }));
+
+  await expect(setDarwinAppHidden(1234, false, { execute, readOnly: true })).resolves.toEqual({ hidden: false, active: true });
+});
 
 test('native rescue and release work while Firefox stalls and reconcile a late focus', async () => {
   let finishBringToFront;
