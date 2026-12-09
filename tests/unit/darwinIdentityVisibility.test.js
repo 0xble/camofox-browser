@@ -47,3 +47,32 @@ test('timed-out page creation quarantines and closes the late page before UI reg
   expect(isQuarantinedPage(page)).toBe(true);
   expect(page.close).toHaveBeenCalledWith({ runBeforeUnload: false });
 });
+
+test('hidden page creation re-hides the app while Firefox is still creating the page', async () => {
+  let hidden = true;
+  let hiddenAtResolve;
+  const page = { isClosed: () => false };
+  const setHidden = jest.fn(async (_pid, requested) => {
+    hidden = requested;
+    return { hidden, active: !hidden };
+  });
+  const visibility = createDarwinIdentityVisibility('/profile', {
+    rootPid: 100,
+    snapshot: () => [{ pid: 200, ppid: 100, args: '/Applications/Camoufox.app/Contents/MacOS/camoufox --profile /profile' }],
+    setHidden,
+  });
+
+  await visibility.attach();
+  await visibility.newPage({
+    newPage: () => new Promise(resolve => {
+      hidden = false;
+      setTimeout(() => {
+        hiddenAtResolve = hidden;
+        resolve(page);
+      }, 125);
+    }),
+  });
+
+  expect(hiddenAtResolve).toBe(true);
+  expect(setHidden.mock.calls.some(([, requested]) => requested === true)).toBe(true);
+});
