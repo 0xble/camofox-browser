@@ -1133,6 +1133,15 @@ async function withTimeout(promise, ms, label, timeoutCode = null) {
   }
 }
 
+// Playwright's wheel is native input like click: Juggler queues it behind the
+// same tab switch, and a stalled one must be fenced as native_input_timeout so
+// withTabLock keeps the page open until it settles instead of letting the
+// generic handler timeout reach the liveness teardown.
+const NATIVE_WHEEL_BUDGET_MS = 12000;
+function nativeWheel(page, deltaX, deltaY, budgetMs = NATIVE_WHEEL_BUDGET_MS) {
+  return withTimeout(page.mouse.wheel(deltaX, deltaY), Math.max(1, budgetMs), 'native mouse wheel', 'native_input_timeout');
+}
+
 function findTabOwner(tabId) {
   for (const [userId, session] of sessions) {
     const found = findTab(session, tabId);
@@ -7132,7 +7141,7 @@ app.post('/tabs/:tabId/scroll', async (req, res) => {
     await withTabLock(req.params.tabId, async () => {
       const isVertical = direction === 'up' || direction === 'down';
       const delta = (direction === 'up' || direction === 'left') ? -amount : amount;
-      await tabState.page.mouse.wheel(isVertical ? 0 : delta, isVertical ? delta : 0);
+      await nativeWheel(tabState.page, isVertical ? 0 : delta, isVertical ? delta : 0);
       await tabState.page.waitForTimeout(300);
     });
     
@@ -7367,9 +7376,11 @@ app.post('/tabs/:tabId/mouse-wheel', async (req, res) => {
         targetY = centre.y;
       }
 
-      await tabState.page.mouse.move(targetX, targetY);
+      const nativeDeadline = Date.now() + NATIVE_WHEEL_BUDGET_MS;
+      const nativeBudget = () => Math.min(nativeDeadline - Date.now(), remainingBudget());
+      await withTimeout(tabState.page.mouse.move(targetX, targetY), Math.max(1, nativeBudget()), 'native mouse move', 'native_input_timeout');
       await tabState.page.waitForTimeout(50);
-      await tabState.page.mouse.wheel(deltaX, deltaY);
+      await nativeWheel(tabState.page, deltaX, deltaY, nativeBudget());
       await tabState.page.waitForTimeout(300);
 
       return { x: Math.round(targetX), y: Math.round(targetY) };
@@ -10020,7 +10031,7 @@ app.post('/act', async (req, res) => {
           } else {
             const isVertical = direction === 'up' || direction === 'down';
             const delta = (direction === 'up' || direction === 'left') ? -amount : amount;
-            await tabState.page.mouse.wheel(isVertical ? 0 : delta, isVertical ? delta : 0);
+            await nativeWheel(tabState.page, isVertical ? 0 : delta, isVertical ? delta : 0);
           }
           await tabState.page.waitForTimeout(300);
           return { ok: true, targetId };
