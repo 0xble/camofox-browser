@@ -49,7 +49,7 @@ function fixture() {
     latestAgentTabId: () => null,
   };
   vm.runInNewContext(sliceBetweenMarkers(source, 'class TabLock {', 'function findTabOwner(tabId)', { uniqueEnd: true }) +
-    ';globalThis.run = withTabLock; globalThis.timeout = withTimeout; globalThis.human = humanControlledTabs; globalThis.locks = tabLocks;', box);
+    ';globalThis.run = withTabLock; globalThis.timeout = withTimeout; globalThis.wheel = nativeWheel; globalThis.human = humanControlledTabs; globalThis.locks = tabLocks;', box);
   box.owners = owners;
   box.enableRecovery = () => {
     Object.assign(box, {
@@ -470,4 +470,27 @@ describe('sliceBetweenMarkers fixture guard', () => {
   test('a valid span slices exactly between the markers', () => {
     expect(sliceBetweenMarkers(fixtureSource, 'START', 'END')).toBe('START body ');
   });
+});
+
+test('a stalled native wheel is fenced like a stalled click', async () => {
+  const f = fixture(); f.enableRecovery();
+  const wheel = deferred();
+  const page = { mouse: { wheel: jest.fn(() => wheel.promise) } };
+  await expect(f.run('A', () => f.wheel(page, 0, 500, 1), 100))
+    .rejects.toMatchObject({ code: 'operation_timeout', statusCode: 503, recovery: 'retry' });
+  expect(f.locks.get('A').nativeInputSettling).toBe(true);
+  // Retries must not reach the failed-liveness close while the wheel is pending.
+  for (let i = 0; i < 5; i++) await expect(f.run('A', async () => 42)).rejects.toMatchObject(busy);
+  expect(f.owners.get('A').tabState.page.evaluate).not.toHaveBeenCalled();
+  expect(f.destroyUnresponsiveTab).not.toHaveBeenCalled();
+  wheel.resolve(); await turn();
+  await expect(f.run('A', async () => 42)).resolves.toBe(42);
+  expect(f.locks.get('A').nativeInputSettling).toBe(false);
+  expect(page.mouse.wheel).toHaveBeenCalledWith(0, 500);
+});
+
+test('every server wheel goes through the native input fence', () => {
+  const bare = source.match(/mouse\.wheel\(/g) || [];
+  expect(bare).toHaveLength(1); // only inside nativeWheel
+  expect(source.match(/nativeWheel\(tabState\.page,/g)).toHaveLength(3);
 });

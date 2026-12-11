@@ -17,16 +17,23 @@ const BOUND_MS = 12000;
 const BUSY_MS = 20000;
 const POPUPS = {
   // A content process that does not yield, as a heavy SPA boot does. It
-  // stalls the switch on every host.
-  busy: `<script>setTimeout(() => { const end = Date.now() + ${BUSY_MS}; while (Date.now() < end); }, 200);</script>`,
+  // stalls the switch on every host. A synchronous request tells the test the
+  // loop is about to run, so the click never races a fast host finishing first.
+  busy: `<script>setTimeout(() => { const ping = new XMLHttpRequest(); ping.open('GET', '/loop-started', false); ping.send(); const end = Date.now() + ${BUSY_MS}; while (Date.now() < end); }, 200);</script>`,
   // Slack's ssb/redirect page: hand the URL to the desktop app.
   launch: '<script>setTimeout(() => { location.href = "slack://open"; }, 200);</script>',
 };
 let site;
 let url;
+let loopStarted = () => {};
 
 beforeAll(async () => {
   site = http.createServer((req, res) => {
+    if (req.url === '/loop-started') {
+      loopStarted();
+      res.writeHead(204).end();
+      return;
+    }
     res.writeHead(200, { 'content-type': 'text/html' });
     res.end(`<!doctype html><body style="margin:0"><input id="i">${POPUPS[req.url.slice(1)] || ''}`);
   });
@@ -70,11 +77,17 @@ async function popupClose({ popupPage, hardened = false, settleFirst = false }) 
     await opener.goto(url);
     // A cross-site popup gets its own content process, as OAuth popups do.
     const launchUrl = `http://localhost:${site.address().port}/${popupPage}`;
+    const busyStarted = new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('busy popup never started its loop')), 10000);
+      loopStarted = () => { clearTimeout(timer); resolve(); };
+    });
+    busyStarted.catch(() => {});
     const [popup] = await Promise.all([
       context.waitForEvent('page'),
       opener.evaluate(target => { window.open(target, '_blank'); }, launchUrl),
     ]);
     await popup.waitForLoadState('domcontentloaded').catch(() => {});
+    if (popupPage === 'busy') await busyStarted;
     // A click makes Juggler select the popup and wait for that tab switch.
     // Closing the popup before the switch finishes is what the server's
     // native-timeout recovery used to do.
