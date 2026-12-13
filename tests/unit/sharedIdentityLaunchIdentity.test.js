@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PENDING_ACTIVATION_FILE, launchSharedIdentityContext } from '../../lib/shared-identity-launch.js';
+import { loadConfig } from '../../lib/config.js';
 
 const directIdentity = { locale: 'en-US', timezoneId: 'America/Los_Angeles' };
 const serverSource = readFileSync(fileURLToPath(new URL('../../server.js', import.meta.url)), 'utf8');
@@ -21,7 +22,7 @@ describe('shared identity persistent launch identity', () => {
     await fs.rm(profile, { recursive: true, force: true });
   });
 
-  async function launch({ hasProxy, headed = false, warmup = false, identity = directIdentity }) {
+  async function launch({ hasProxy, headed = false, warmup = false, identity = directIdentity, userId, config, executablePath, emitAsync = async () => {} }) {
     if (warmup) await fs.writeFile(path.join(profile, PENDING_ACTIVATION_FILE), '');
     const fingerprint = [];
     const contexts = [];
@@ -33,7 +34,7 @@ describe('shared identity persistent launch identity', () => {
     };
     const launchOptions = jest.fn(async (options) => {
       fingerprint.push({ ...options });
-      return { ...withWindowConfig(options), fromFingerprint: true };
+      return { ...withWindowConfig(options), executablePath, fromFingerprint: true };
     });
     await launchSharedIdentityContext(profile, {
       extensions: [],
@@ -42,13 +43,54 @@ describe('shared identity persistent launch identity', () => {
       discoverMainDisplay: testMainDisplay,
       os: { platform: () => 'darwin' },
       getHostOS: () => 'macos',
-      config: { directIdentity: identity },
+      userId, config: { ...config, directIdentity: identity },
       hasProxy,
       headed,
-      events: { emitAsync: async () => {} },
+      events: { emitAsync },
     });
     return { fingerprint, contexts };
   }
+
+  test('only mapped profiles launch the alternate copy, including activation and handoff', async () => {
+    const env = jest.replaceProperty(process, 'env', {
+      CAMOFOX_SHARED_IDENTITY_MAP: JSON.stringify({ home: 'id1', extra: 'id2' }),
+      CAMOFOX_SHARED_IDENTITY_EXECUTABLES: JSON.stringify({ home: '/signed/browser' }),
+    });
+    let config;
+    try { config = loadConfig(); } finally { env.restore(); }
+    for (const userId of ['id1', 'id2', 'home', 'constructor']) {
+      const { contexts } = await launch({ userId, config, warmup: true, headed: true });
+      expect(contexts.map(option => option.headless)).toEqual([true, false]);
+      for (const options of contexts) {
+        expect(options.executablePath).toBe(userId === 'id1' ? '/signed/browser' : undefined);
+      }
+    }
+  });
+
+  test('launches the real bundle path so Gecko finds its sibling libraries', async () => {
+    const executablePath = path.join(profile, 'compat');
+    const actual = path.join(profile, 'browser');
+    await fs.writeFile(actual, '');
+    await fs.symlink(actual, executablePath);
+    const config = { sharedIdentityExecutables: new Map([['id1', '/signed/browser']]) };
+    const { contexts } = await launch({ config, userId: 'id2', executablePath });
+    expect(contexts[0].executablePath).toBe(await fs.realpath(actual));
+  });
+
+  test('a launch hook cannot redirect an unpaired identity to the paired executable', async () => {
+    await expect(launch({
+      userId: 'id2', config: { sharedIdentityExecutables: new Map([['id1', '/signed/browser']]) },
+      emitAsync: async (_event, { options }) => { options.executablePath = '/signed/browser'; },
+    })).rejects.toThrow('executable changed');
+  });
+
+  test.each(['[]', '{', '{"home":"relative"}', '{"unknown":"/browser"}'])(
+    'rejects invalid executable selection %s instead of falling back', value => {
+      const env = jest.replaceProperty(process, 'env', {
+        CAMOFOX_SHARED_IDENTITY_MAP: '{"home":"id1"}', CAMOFOX_SHARED_IDENTITY_EXECUTABLES: value,
+      });
+      try { expect(() => loadConfig()).toThrow(); } finally { env.restore(); }
+    });
 
   test('applies the configured direct identity to the fingerprint and the persistent context', async () => {
     const { fingerprint, contexts } = await launch({ hasProxy: false });

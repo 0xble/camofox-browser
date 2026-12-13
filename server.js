@@ -22,7 +22,7 @@ import { requireAuth, accessKeyMiddleware, timingSafeCompare as _timingSafeCompa
 import { sharedIdentityMetadata } from './lib/shared-identity-metadata.js';
 import { createSharedIdentityWindowOpener } from './lib/shared-identity-window.js';
 import { createSharedIdentityRequestTracker } from './lib/shared-identity-requests.js';
-import { launchSharedIdentityContext } from './lib/shared-identity-launch.js';
+import { launchSharedIdentityContext, selectBrowserExecutable } from './lib/shared-identity-launch.js';
 import { launchWithVisibility } from './lib/shared-identity-background.js';
 import { createDarwinIdentityVisibility } from './lib/darwin-identity-visibility.js';
 import { identityIndicator } from './lib/identity-indicator.js';
@@ -1816,7 +1816,7 @@ async function launchBrowserInstance() {
       options.handleSIGTERM = false;
       options.handleSIGINT = false;
       options.handleSIGHUP = false;
-      await pluginEvents.emitAsync('browser:launching', { options });
+      await selectBrowserExecutable(options, CONFIG, pluginEvents);
 
       candidateBrowser = await firefox.launch(options);
 
@@ -2158,7 +2158,7 @@ async function createSharedIdentityContext(userId, profilePath, { headed = false
     launch: ({ headed, visibility }) => {
       transitionCheck();
       return launchSharedIdentityContext(profilePath, {
-        headed, visibility, extensions: extensionsForIdentity(CONFIG.sharedIdentityExtensions, userId),
+        userId, headed, visibility, extensions: extensionsForIdentity(CONFIG.sharedIdentityExtensions, userId),
         indicator: identityIndicator(CONFIG.sharedIdentityAliases, userId, CONFIG.identityColors),
         launchOptions, os, getHostOS, config: CONFIG, hasProxy: !!proxyPool, events: pluginEvents, log,
         firefox: { launchPersistentContext: (...args) => { transitionCheck(); return firefox.launchPersistentContext(...args); } },
