@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { PENDING_ACTIVATION_FILE, launchSharedIdentityContext } from '../../lib/shared-identity-launch.js';
+import { PENDING_ACTIVATION_FILE, launchSharedIdentityContext, selectBrowserExecutable } from '../../lib/shared-identity-launch.js';
 import { loadConfig } from '../../lib/config.js';
 
 const directIdentity = { locale: 'en-US', timezoneId: 'America/Los_Angeles' };
@@ -51,6 +51,30 @@ describe('shared identity persistent launch identity', () => {
     return { fingerprint, contexts };
   }
 
+  test('rejects a paired default for unmapped and ephemeral launches', async () => {
+    const paired = path.join(profile, 'paired');
+    const alias = path.join(profile, 'alias');
+    await fs.writeFile(paired, '');
+    await fs.symlink(paired, alias);
+    for (const [mapped, executablePath] of [[paired, paired], [paired, alias], [alias, paired]]) {
+      const config = { sharedIdentityExecutables: new Map([['id1', mapped]]) };
+      await expect(launch({ config, executablePath, userId: 'id2' })).rejects.toThrow('paired');
+      await expect(selectBrowserExecutable({ executablePath }, config, { emitAsync: async () => {} }))
+        .rejects.toThrow('paired');
+    }
+  });
+
+  test('native humanization follows the selected engine, not the cache', async () => {
+    const paired = path.join(profile, 'paired');
+    await fs.writeFile(paired, '');
+    const config = { sharedIdentityExecutables: new Map([['id1', paired]]) };
+    for (const enabled of [false, true]) {
+      if (enabled) await fs.writeFile(path.join(profile, 'version.json'), '{"version":"159.0","release":"beta.47"}');
+      const { fingerprint } = await launch({ config, userId: 'id1', warmup: true, headed: true });
+      expect(fingerprint.map(o => o.humanize)).toEqual([enabled, enabled]);
+    }
+  });
+
   test('only mapped profiles launch the alternate copy, including activation and handoff', async () => {
     const env = jest.replaceProperty(process, 'env', {
       CAMOFOX_SHARED_IDENTITY_MAP: JSON.stringify({ home: 'id1', extra: 'id2' }),
@@ -72,7 +96,9 @@ describe('shared identity persistent launch identity', () => {
     const actual = path.join(profile, 'browser');
     await fs.writeFile(actual, '');
     await fs.symlink(actual, executablePath);
-    const config = { sharedIdentityExecutables: new Map([['id1', '/signed/browser']]) };
+    const paired = path.join(profile, 'paired');
+    await fs.writeFile(paired, '');
+    const config = { sharedIdentityExecutables: new Map([['id1', paired]]) };
     const { contexts } = await launch({ config, userId: 'id2', executablePath });
     expect(contexts[0].executablePath).toBe(await fs.realpath(actual));
   });
