@@ -5460,6 +5460,68 @@ app.post('/tabs/:tabId/navigate', async (req, res) => {
   }
 });
 
+/**
+ * @openapi
+ * /tabs/{tabId}/heading:
+ *   post:
+ *     tags: [Content]
+ *     summary: Inspect or click a page-local static heading in a task tab
+ *     description: Supply heading for inspection or its single-use ref within 30 seconds for a click. Selection focus does not establish editable focus.
+ *     parameters:
+ *       - {name: tabId, in: path, required: true, schema: {type: string}}
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [userId, sessionKey]
+ *             oneOf:
+ *               - required: [heading]
+ *               - required: [ref]
+ *             properties:
+ *               userId: {type: string}
+ *               sessionKey: {type: string}
+ *               ref: {type: string}
+ *               heading:
+ *                 type: object
+ *                 required: [top, frames, page, id, text]
+ *                 properties:
+ *                   top: {type: string}
+ *                   frames: {type: array, minItems: 1, maxItems: 8, items: {type: string}}
+ *                   page: {type: string}
+ *                   id: {type: string}
+ *                   text: {type: string}
+ *     responses:
+ *       200:
+ *         description: Inspection or click result. Check success and clicked before retrying. A refused target has no ref.
+ *       400:
+ *         description: Task tab required.
+ *       410:
+ *         description: Tab retired (code=tab_destroyed, recovery=create_new_tab). Please create a new tab instead of retrying this tab.
+ *       503:
+ *         description: Pending operation (code=tab_busy, recovery=retry). Inspect again to retry the same tab after it settles.
+ */
+app.post('/tabs/:tabId/heading', async (req, res) => {
+  const { userId, sessionKey, heading, ref } = req.body;
+  const { tabId } = req.params;
+  if (!userId || !sessionKey || sessionKey === '__shared_identity__' || sessionKey === '__popups__') {
+    return res.status(400).json({ error: 'Task tab required' });
+  }
+  try {
+    const result = await withUserLimit(userId, () => withTabLock(tabId, async () => {
+      const session = sessions.get(normalizeUserId(userId));
+      const tab = session?.tabGroups.get(sessionKey)?.get(tabId);
+      if (!tab) return { success: false, error: 'Task tab not found' };
+      session.lastAccess = Date.now();
+      return frameHeading(tab.page, { heading, ref });
+    }));
+    res.json(result);
+  } catch (err) {
+    handleRouteError(err, req, res);
+  }
+});
+
 // Snapshot
 /**
  * @openapi
@@ -5551,25 +5613,6 @@ app.post('/tabs/:tabId/navigate', async (req, res) => {
  *             schema:
  *               $ref: '#/components/schemas/Error'
  */
-app.post('/tabs/:tabId/heading', async (req, res) => {
-  const { userId, sessionKey, heading, ref } = req.body;
-  const { tabId } = req.params;
-  if (!userId || !sessionKey || sessionKey === '__shared_identity__' || sessionKey === '__popups__') {
-    return res.status(400).json({ error: 'Task tab required' });
-  }
-  try {
-    const result = await withUserLimit(userId, () => withTabLock(tabId, async () => {
-      const session = sessions.get(normalizeUserId(userId));
-      const tab = session?.tabGroups.get(sessionKey)?.get(tabId);
-      if (!tab) return { success: false, error: 'Task tab not found' };
-      session.lastAccess = Date.now();
-      return frameHeading(tab.page, { heading, ref });
-    }));
-    res.json(result);
-  } catch {
-    res.status(409).json({ error: 'Heading unavailable. Inspect again before any action.' });
-  }
-});
 
 app.get('/tabs/:tabId/snapshot', async (req, res) => {
   try {
