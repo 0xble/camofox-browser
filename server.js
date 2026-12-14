@@ -16,6 +16,7 @@ import { createFlyHelpers } from './lib/fly.js';
 import { withRequestDeadline } from './lib/request-deadline.js';
 import { createEvaluateOperation } from './lib/evaluate-operation.js';
 import { trackContextTracing } from './lib/context-tracing.js';
+import { frameHeading } from './lib/frame-heading.js';
 import { createProtectedType } from './lib/protected-type.js';
 import { createPluginEvents, loadPlugins, typeEventPayload } from './lib/plugins.js';
 import { requireAuth, accessKeyMiddleware, timingSafeCompare as _timingSafeCompare, isLoopbackAddress as _isLoopbackAddress } from './lib/auth.js';
@@ -5550,6 +5551,26 @@ app.post('/tabs/:tabId/navigate', async (req, res) => {
  *             schema:
  *               $ref: '#/components/schemas/Error'
  */
+app.post('/tabs/:tabId/heading', async (req, res) => {
+  const { userId, sessionKey, heading, ref } = req.body;
+  const { tabId } = req.params;
+  if (!userId || !sessionKey || sessionKey === '__shared_identity__' || sessionKey === '__popups__') {
+    return res.status(400).json({ error: 'Task tab required' });
+  }
+  try {
+    const result = await withUserLimit(userId, () => withTabLock(tabId, async () => {
+      const session = sessions.get(normalizeUserId(userId));
+      const tab = session?.tabGroups.get(sessionKey)?.get(tabId);
+      if (!tab) return { success: false, error: 'Task tab not found' };
+      session.lastAccess = Date.now();
+      return frameHeading(tab.page, { heading, ref });
+    }));
+    res.json(result);
+  } catch {
+    res.status(409).json({ error: 'Heading unavailable. Inspect again before any action.' });
+  }
+});
+
 app.get('/tabs/:tabId/snapshot', async (req, res) => {
   try {
     const userId = req.query.userId;
