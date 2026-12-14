@@ -100,19 +100,23 @@ describe('Concurrency', () => {
     const healthyClient = createClient(serverUrl);
 
     try {
-      const [failingTab, healthyTab] = await Promise.all([
-        failingClient.createTab(`${testSiteUrl}/pageA`),
-        healthyClient.createTab(`${testSiteUrl}/pageB`),
-      ]);
+      // Failures count per user. Reusing a page can race Firefox's error-page navigation on Windows.
+      const first = await failingClient.createTab(`${testSiteUrl}/pageA`);
+      const second = await failingClient.createTab(`${testSiteUrl}/pageA`);
+      const third = await failingClient.createTab(`${testSiteUrl}/pageA`);
+      const healthyTab = await healthyClient.createTab(`${testSiteUrl}/pageB`);
       const failingUrl = `${testSiteUrl}/connection-reset`;
+      const listFailingTabs = () => failingClient.request('GET', `/tabs?userId=${encodeURIComponent(failingClient.userId)}`);
 
-      await expect(failingClient.navigate(failingTab.tabId, failingUrl)).rejects.toMatchObject({ status: 500 });
-      await expect(failingClient.navigate(failingTab.tabId, failingUrl)).rejects.toMatchObject({ status: 500 });
+      await expect(failingClient.navigate(first.tabId, failingUrl)).rejects.toMatchObject({ status: 500 });
+      await expect(failingClient.navigate(second.tabId, failingUrl)).rejects.toMatchObject({ status: 500 });
+      expect((await listFailingTabs()).tabs).toHaveLength(3);
 
       const [, healthySnapshot] = await Promise.all([
-        expect(failingClient.navigate(failingTab.tabId, failingUrl)).rejects.toMatchObject({ status: 500 }),
+        expect(failingClient.navigate(third.tabId, failingUrl)).rejects.toMatchObject({ status: 500 }),
         healthyClient.getSnapshot(healthyTab.tabId),
       ]);
+      expect((await listFailingTabs()).tabs).toEqual([]);
 
       expect(healthySnapshot.snapshot).toContain('Page B');
       expect((await healthyClient.health()).browserConnected).toBe(true);
