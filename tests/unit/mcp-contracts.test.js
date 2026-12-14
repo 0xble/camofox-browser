@@ -361,7 +361,15 @@ describe('runTool (end-to-end)', () => {
     installFetch([{ match: (r) => r.method === 'POST' && r.path === '/tabs', respond: (r) => { seen = r; return { body: { tabId: 't2' } }; } }]);
     await runTool('camofox_create_tab', { url: 'https://x.com', userId: 'shared', sessionKey: 's2' }, CTX, BASE, allowed);
     expect(JSON.parse(seen.body)).toEqual({ url: 'https://x.com', userId: 'shared', sessionKey: 's2' });
-    expect(TOOL_DEFS.every((t) => t.inputSchema.properties.userId && !t.inputSchema.required.includes('userId'))).toBe(true);
+    for (const { name, inputSchema } of TOOL_DEFS) {
+      if (name === 'camofox_heading') {
+        expect(inputSchema.properties).not.toHaveProperty('userId');
+        expect(inputSchema.properties).not.toHaveProperty('sessionKey');
+      } else {
+        expect(inputSchema.properties).toHaveProperty('userId');
+        expect(inputSchema.required).not.toContain('userId');
+      }
+    }
   });
 
   test('a long evaluate starts a server job and waits for it in short polls', async () => {

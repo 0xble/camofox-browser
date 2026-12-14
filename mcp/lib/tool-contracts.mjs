@@ -566,6 +566,7 @@ export const TOOL_DEFS = [
 
 // Optional per-call profile, so one host can reach tabs opened under another userId.
 for (const def of TOOL_DEFS) {
+  if (def.name === 'camofox_heading') continue;
   Object.assign(def.inputSchema.properties, {
     userId: { type: 'string', description: "Camofox profile that owns the tab (default: this host's userId; others must be listed in CAMOFOX_MCP_USER_IDS)" },
     sessionKey: { type: 'string', description: "Tab group within the profile, used when creating a tab (default: this host's sessionKey)" },
