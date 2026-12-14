@@ -5,7 +5,9 @@ import { readFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { PENDING_ACTIVATION_FILE, launchSharedIdentityContext, selectBrowserExecutable } from '../../lib/shared-identity-launch.js';
+const launchPath = jest.fn();
+jest.unstable_mockModule('camoufox-js/dist/pkgman.js', () => ({ INSTALL_DIR: os.tmpdir(), launchPath }));
+const { PENDING_ACTIVATION_FILE, launchSharedIdentityContext, resolveBrowserExecutable } = await import('../../lib/shared-identity-launch.js');
 import { loadConfig } from '../../lib/config.js';
 
 const directIdentity = { locale: 'en-US', timezoneId: 'America/Los_Angeles' };
@@ -23,6 +25,7 @@ describe('shared identity persistent launch identity', () => {
   });
 
   async function launch({ hasProxy, headed = false, warmup = false, identity = directIdentity, userId, config, executablePath, emitAsync = async () => {} }) {
+    launchPath.mockReturnValue(executablePath);
     if (warmup) await fs.writeFile(path.join(profile, PENDING_ACTIVATION_FILE), '');
     const fingerprint = [];
     const contexts = [];
@@ -51,6 +54,24 @@ describe('shared identity persistent launch identity', () => {
     return { fingerprint, contexts };
   }
 
+  test('rejects aliases that resolve again during window handoff', () => {
+    const env = jest.replaceProperty(process, 'env', {
+      CAMOFOX_SHARED_IDENTITY_MAP: '{"home":"work","work":"id2"}',
+      CAMOFOX_SHARED_IDENTITY_EXECUTABLES: '{"work":"/signed/browser"}',
+    });
+    try { expect(() => loadConfig()).toThrow('mapping'); } finally { env.restore(); }
+  });
+
+  test('mapped symlinks launch the real bundle executable', async () => {
+    const paired = path.join(profile, 'paired');
+    const link = path.join(profile, 'alias');
+    await fs.writeFile(paired, '');
+    await fs.symlink(paired, link);
+    const config = { sharedIdentityExecutables: new Map([['id1', link]]) };
+    const { contexts } = await launch({ config, userId: 'id1' });
+    expect(contexts[0].executablePath).toBe(await fs.realpath(paired));
+  });
+
   test('rejects a paired default for unmapped and ephemeral launches', async () => {
     const paired = path.join(profile, 'paired');
     const alias = path.join(profile, 'alias');
@@ -59,7 +80,7 @@ describe('shared identity persistent launch identity', () => {
     for (const [mapped, executablePath] of [[paired, paired], [paired, alias], [alias, paired]]) {
       const config = { sharedIdentityExecutables: new Map([['id1', mapped]]) };
       await expect(launch({ config, executablePath, userId: 'id2' })).rejects.toThrow('paired');
-      await expect(selectBrowserExecutable({ executablePath }, config, { emitAsync: async () => {} }))
+      await expect(resolveBrowserExecutable(config, undefined, executablePath))
         .rejects.toThrow('paired');
     }
   });
@@ -76,17 +97,21 @@ describe('shared identity persistent launch identity', () => {
   });
 
   test('only mapped profiles launch the alternate copy, including activation and handoff', async () => {
+    const paired = path.join(profile, 'paired');
+    const executablePath = path.join(profile, 'default');
+    await fs.writeFile(paired, '');
+    await fs.writeFile(executablePath, '');
     const env = jest.replaceProperty(process, 'env', {
       CAMOFOX_SHARED_IDENTITY_MAP: JSON.stringify({ home: 'id1', extra: 'id2' }),
-      CAMOFOX_SHARED_IDENTITY_EXECUTABLES: JSON.stringify({ home: '/signed/browser' }),
+      CAMOFOX_SHARED_IDENTITY_EXECUTABLES: JSON.stringify({ home: paired }),
     });
     let config;
     try { config = loadConfig(); } finally { env.restore(); }
     for (const userId of ['id1', 'id2', 'home', 'constructor']) {
-      const { contexts } = await launch({ userId, config, warmup: true, headed: true });
+      const { contexts } = await launch({ userId, config, executablePath, warmup: true, headed: true });
       expect(contexts.map(option => option.headless)).toEqual([true, false]);
       for (const options of contexts) {
-        expect(options.executablePath).toBe(userId === 'id1' ? '/signed/browser' : undefined);
+        expect(options.executablePath).toBe(await fs.realpath(userId === 'id1' ? paired : executablePath));
       }
     }
   });
@@ -104,9 +129,13 @@ describe('shared identity persistent launch identity', () => {
   });
 
   test('a launch hook cannot redirect an unpaired identity to the paired executable', async () => {
+    const paired = path.join(profile, 'paired');
+    const executablePath = path.join(profile, 'default');
+    await fs.writeFile(paired, '');
+    await fs.writeFile(executablePath, '');
     await expect(launch({
-      userId: 'id2', config: { sharedIdentityExecutables: new Map([['id1', '/signed/browser']]) },
-      emitAsync: async (_event, { options }) => { options.executablePath = '/signed/browser'; },
+      userId: 'id2', executablePath, config: { sharedIdentityExecutables: new Map([['id1', paired]]) },
+      emitAsync: async (_event, { options }) => { options.executablePath = paired; },
     })).rejects.toThrow('executable changed');
   });
 

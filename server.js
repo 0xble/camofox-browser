@@ -22,7 +22,7 @@ import { requireAuth, accessKeyMiddleware, timingSafeCompare as _timingSafeCompa
 import { sharedIdentityMetadata } from './lib/shared-identity-metadata.js';
 import { createSharedIdentityWindowOpener } from './lib/shared-identity-window.js';
 import { createSharedIdentityRequestTracker } from './lib/shared-identity-requests.js';
-import { launchSharedIdentityContext, selectBrowserExecutable } from './lib/shared-identity-launch.js';
+import { launchSharedIdentityContext, resolveBrowserExecutable, applyBrowserLaunchHooks } from './lib/shared-identity-launch.js';
 import { launchWithVisibility } from './lib/shared-identity-background.js';
 import { createDarwinIdentityVisibility } from './lib/darwin-identity-visibility.js';
 import { identityIndicator } from './lib/identity-indicator.js';
@@ -1789,12 +1789,13 @@ async function launchBrowserInstance() {
           excludeAddons: ['UBO'],
         });
       }
+      const selected = await resolveBrowserExecutable(CONFIG, undefined, externalCamoufox?.executablePath);
       const options = await buildLaunchOptionsWithGeoipFallback({
         executable_path: externalCamoufox?.executablePath,
         headless: useVirtualDisplay ? false : !useDesktopWindow,
         os: hostOS,
         // Older or unknown macOS engines can hang on the first native click.
-        humanize: nativeHumanizeEnabled({ platform: os.platform(), executablePath: CONFIG.camoufoxExecutablePath, log }),
+        humanize: nativeHumanizeEnabled({ platform: os.platform(), executablePath: selected ?? CONFIG.camoufoxExecutablePath, log }),
         enable_cache: true,
         proxy: launchProxy,
         geoip: !!launchProxy,
@@ -1816,7 +1817,7 @@ async function launchBrowserInstance() {
       options.handleSIGTERM = false;
       options.handleSIGINT = false;
       options.handleSIGHUP = false;
-      await selectBrowserExecutable(options, CONFIG, pluginEvents);
+      await applyBrowserLaunchHooks(options, pluginEvents, selected);
 
       candidateBrowser = await firefox.launch(options);
 
@@ -1923,7 +1924,7 @@ async function ensureBrowser({ recoveryAware = false } = {}) {
 // sends the opaque value, so both routes converge on one exact profile key.
 function normalizeUserId(userId) {
   const value = String(userId);
-  return CONFIG.sharedIdentityAliases[value] || value;
+  return Object.hasOwn(CONFIG.sharedIdentityAliases, value) ? CONFIG.sharedIdentityAliases[value] : value;
 }
 
 const sessionCreations = new Map();
