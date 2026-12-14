@@ -37,6 +37,13 @@ launcher only uses the main display geometry as optional fingerprint input. The
 `CAMOFOX_INTERACTIVE=off` keeps named identities headless and rejects open,
 focus and human handoff with `handoff_unavailable`.
 
+If native handoff is unavailable, return HTTP 409 `handoff_unavailable` with
+`retryable: false`. Keep the session intact. Do not count the failure against
+the tab's frustration or hang streaks, retry setup or relaunch the browser.
+Limit each `visibility.handoffUnavailable` entry in `/health` to `code`, `stage`
+and `relaunchRequired`. Keep detailed causes in redacted logs. See the
+[handoff investigation](handoff-reliability-follow-up.md) for the original failure modes.
+
 ### Idle cleanup and expiry
 
 Shared agent tabs are eligible for agent-idle cleanup, except the most recently
@@ -67,6 +74,8 @@ Run the focused unit suites when changing this path.
 
 ```sh
 NODE_OPTIONS=--experimental-vm-modules npx jest --runInBand \
+  tests/unit/handoffUnavailable.test.js \
+  tests/unit/openapi.test.js \
   tests/unit/sharedIdentityWindow.test.js \
   tests/unit/sharedIdentityVisibilityRoutes.test.js \
   tests/unit/sharedIdentityRequests.test.js \

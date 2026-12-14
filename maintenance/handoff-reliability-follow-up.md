@@ -1,6 +1,9 @@
 # Native handoff reliability fixes
 
-This branch implements the two P2 findings from [PR #51](https://github.com/0xble/camofox-browser/pull/51).
+[PR #52](https://github.com/0xble/camofox-browser/pull/52) addressed 2 findings
+from [PR #51](https://github.com/0xble/camofox-browser/pull/51). This investigation
+describes the former add-on controller. For current behavior, see the
+[AppKit-hidden handoff contract](shared-identity.md#appkit-hidden-handoff).
 
 ## Stable unavailable error
 
