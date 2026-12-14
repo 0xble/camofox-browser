@@ -7,7 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 const launchPath = jest.fn();
 jest.unstable_mockModule('camoufox-js/dist/pkgman.js', () => ({ INSTALL_DIR: os.tmpdir(), launchPath }));
-const { PENDING_ACTIVATION_FILE, launchSharedIdentityContext, resolveBrowserExecutable } = await import('../../lib/shared-identity-launch.js');
+const { PENDING_ACTIVATION_FILE, launchSharedIdentityContext, resolveBrowserExecutable, prepareEphemeralBrowser } = await import('../../lib/shared-identity-launch.js');
 import { loadConfig } from '../../lib/config.js';
 
 const directIdentity = { locale: 'en-US', timezoneId: 'America/Los_Angeles' };
@@ -72,12 +72,31 @@ describe('shared identity persistent launch identity', () => {
     expect(contexts[0].executablePath).toBe(await fs.realpath(paired));
   });
 
+  test('a rejected ephemeral override leaves the paired app untouched', async () => {
+    const contents = path.join(profile, 'Browser.app', 'Contents');
+    const bin = path.join(contents, 'MacOS');
+    const paired = path.join(bin, 'browser');
+    await fs.mkdir(bin, { recursive: true });
+    await fs.mkdir(path.join(contents, 'Resources'));
+    await fs.writeFile(path.join(contents, 'Resources', 'properties.json'), '{}');
+    await fs.writeFile(path.join(profile, 'version.json'), '{}');
+    await fs.writeFile(paired, '', { mode: 0o755 });
+    const config = {
+      camoufoxExecutablePath: paired, camoufoxCacheDir: profile,
+      sharedIdentityExecutables: new Map([['id1', paired]]),
+    };
+    await expect(prepareEphemeralBrowser(config)).rejects.toThrow('paired');
+    expect(await fs.readdir(bin)).toEqual(['browser']);
+  });
+
   test('rejects a paired default for unmapped and ephemeral launches', async () => {
     const paired = path.join(profile, 'paired');
     const alias = path.join(profile, 'alias');
     await fs.writeFile(paired, '');
     await fs.symlink(paired, alias);
-    for (const [mapped, executablePath] of [[paired, paired], [paired, alias], [alias, paired]]) {
+    const hardLink = path.join(profile, 'hard-link');
+    await fs.link(paired, hardLink);
+    for (const [mapped, executablePath] of [[paired, paired], [paired, alias], [alias, paired], [paired, hardLink]]) {
       const config = { sharedIdentityExecutables: new Map([['id1', mapped]]) };
       await expect(launch({ config, executablePath, userId: 'id2' })).rejects.toThrow('paired');
       await expect(resolveBrowserExecutable(config, undefined, executablePath))

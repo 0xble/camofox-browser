@@ -22,7 +22,7 @@ import { requireAuth, accessKeyMiddleware, timingSafeCompare as _timingSafeCompa
 import { sharedIdentityMetadata } from './lib/shared-identity-metadata.js';
 import { createSharedIdentityWindowOpener } from './lib/shared-identity-window.js';
 import { createSharedIdentityRequestTracker } from './lib/shared-identity-requests.js';
-import { launchSharedIdentityContext, resolveBrowserExecutable, applyBrowserLaunchHooks } from './lib/shared-identity-launch.js';
+import { launchSharedIdentityContext, prepareEphemeralBrowser, applyBrowserLaunchHooks } from './lib/shared-identity-launch.js';
 import { launchWithVisibility } from './lib/shared-identity-background.js';
 import { createDarwinIdentityVisibility } from './lib/darwin-identity-visibility.js';
 import { identityIndicator } from './lib/identity-indicator.js';
@@ -76,7 +76,7 @@ import { createPageRegistry, findTabByPage, getOpenerTabId, quarantinePage, isQu
 import { createReporter, createTabHealthTracker, collectResourceSnapshot, classifyProxyError, browserProcessTreeRssMb, browserProcessNameRssMb } from './lib/reporter.js';
 import { mountDocs } from './lib/openapi.js';
 import { initSentry, captureException as sentryCaptureException, setupExpressErrorHandler as setupSentryErrorHandler, flush as sentryFlush } from './lib/sentry.js';
-import { nativeHumanizeEnabled, prepareExternalCamoufoxExecutable } from './lib/camoufox-executable.js';
+import { nativeHumanizeEnabled } from './lib/camoufox-executable.js';
 import { SharedIdentityManager } from './lib/shared-identity.js';
 import { readHidIdleSeconds } from './lib/macos-hid-idle.js';
 import { createSharedIdentityIdlePolicy } from './lib/shared-identity-idle.js';
@@ -1535,20 +1535,6 @@ let virtualDisplay = null;
 let browserLaunchProxy = null;
 let externalCamoufoxLaunch = null;
 
-function getExternalCamoufoxLaunch() {
-  if (!CONFIG.camoufoxExecutablePath) return null;
-  if (!externalCamoufoxLaunch) {
-    externalCamoufoxLaunch = prepareExternalCamoufoxExecutable(CONFIG.camoufoxExecutablePath, {
-      cacheDir: CONFIG.camoufoxCacheDir,
-    });
-    log('info', 'using external camoufox executable', {
-      executablePath: externalCamoufoxLaunch.executablePath,
-      resourceDir: externalCamoufoxLaunch.resourceDir,
-    });
-  }
-  return externalCamoufoxLaunch;
-}
-
 function attachBrowserCleanup(candidateBrowser, localVirtualDisplay) {
   const origClose = candidateBrowser.close.bind(candidateBrowser);
   candidateBrowser.close = async (...args) => {
@@ -1747,9 +1733,16 @@ async function launchBrowserInstance() {
   const hostOS = getHostOS();
   const maxAttempts = proxyPool?.launchRetries ?? 1;
   let lastError = null;
-  const externalCamoufox = getExternalCamoufoxLaunch();
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const { selected, external: externalCamoufox } = await prepareEphemeralBrowser(CONFIG, externalCamoufoxLaunch);
+    if (externalCamoufox && externalCamoufox !== externalCamoufoxLaunch) {
+      externalCamoufoxLaunch = externalCamoufox;
+      log('info', 'using external camoufox executable', {
+        executablePath: externalCamoufox.executablePath,
+        resourceDir: externalCamoufox.resourceDir,
+      });
+    }
     const launchProxy = proxyPool
       ? proxyPool.getLaunchProxy(proxyPool.canRotateSessions ? `browser-${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}` : undefined)
       : null;
@@ -1789,7 +1782,6 @@ async function launchBrowserInstance() {
           excludeAddons: ['UBO'],
         });
       }
-      const selected = await resolveBrowserExecutable(CONFIG, undefined, externalCamoufox?.executablePath);
       const options = await buildLaunchOptionsWithGeoipFallback({
         executable_path: externalCamoufox?.executablePath,
         headless: useVirtualDisplay ? false : !useDesktopWindow,
