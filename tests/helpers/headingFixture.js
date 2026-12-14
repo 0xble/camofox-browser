@@ -41,11 +41,20 @@ try {
       await builder.evaluate(() => { const f = document.querySelector('iframe'); f.replaceWith(f.cloneNode()); });
       await builder.frameLocator('iframe').locator('#heading').waitFor();
     }
+    if (command === 'sharedFrame') await page.locator('iframe').evaluate(f => { f.dataset.shared = 'true'; });
+    if (command === 'wrongWrapper') await page.frame({ url: base + '/builder' }).evaluate(() => {
+      document.body.dataset.page = 'warm';
+    });
     if (command === 'duplicateFrame') await page.frame({ url: base + '/builder' }).evaluate(() => new Promise(resolve => {
       const f = document.querySelector('iframe').cloneNode(); f.onload = resolve; document.body.append(f);
     }));
     await canvas().evaluate(mode => {
       const h = document.getElementById('heading');
+      if (mode === 'summary') {
+        const details = document.createElement('details');
+        const summary = document.createElement('summary');
+        h.replaceWith(details); details.append(summary); summary.append(h);
+      }
       if (mode === 'duplicate') h.after(h.cloneNode(true));
       if (mode === 'clone') h.replaceWith(h.cloneNode(true));
       if (mode === 'shared') h.parentElement.dataset.shared = 'true';
