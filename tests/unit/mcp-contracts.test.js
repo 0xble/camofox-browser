@@ -88,8 +88,8 @@ afterEach(() => {
 
 // --- Schema sanity ----------------------------------------------------------
 describe('TOOL_DEFS', () => {
-  test('exposes exactly 31 tools', () => {
-    expect(TOOL_DEFS).toHaveLength(31);
+  test('exposes exactly 32 tools', () => {
+    expect(TOOL_DEFS).toHaveLength(32);
   });
 
   test('click accepts coordinates and semantic preconditions', () => {
@@ -137,6 +137,7 @@ describe('buildRequest', () => {
     ['camofox_create_tab', { url: 'https://x.com' }, { method: 'POST', path: '/tabs', auth: 'accessKey', kind: 'json' }],
     ['camofox_snapshot', { tabId: 't1' }, { method: 'GET', path: '/tabs/t1/snapshot?userId=u1&includeScreenshot=true', auth: 'accessKey', kind: 'snapshot' }],
     ['camofox_snapshot', { tabId: 't1', offset: 40 }, { method: 'GET', path: '/tabs/t1/snapshot?userId=u1&includeScreenshot=true&offset=40', auth: 'accessKey', kind: 'snapshot' }],
+    ['camofox_heading', { tabId: 't1', ref: '@heading-test' }, { method: 'POST', path: '/tabs/t1/heading', auth: 'accessKey', kind: 'json' }],
     ['camofox_click', { tabId: 't1', ref: 'e1' }, { method: 'POST', path: '/tabs/t1/click', auth: 'accessKey', kind: 'json' }],
     ['camofox_type', { tabId: 't1', text: 'hi', pressEnter: true }, { method: 'POST', path: '/tabs/t1/type', auth: 'accessKey', kind: 'json' }],
     ['camofox_navigate', { tabId: 't1', url: 'https://y.com' }, { method: 'POST', path: '/tabs/t1/navigate', auth: 'accessKey', kind: 'json' }],
@@ -178,6 +179,16 @@ describe('buildRequest', () => {
     expect(spec.path).toBe(expected.path);
     expect(spec.auth).toBe(expected.auth);
     expect(spec.responseKind).toBe(expected.kind);
+  });
+
+  test('heading uses only the host task and profile', async () => {
+    const heading = { top: 'about:blank', frames: ['about:srcdoc'], page: 'cold', id: 'line', text: 'Calendar' };
+    const args = { tabId: 't1', heading };
+    expect(buildRequest('camofox_heading', args, CTX).body).toEqual({ ...CTX, heading });
+    for (const override of [{ sessionKey: 'other' }, { userId: 'other' }]) {
+      await expect(runTool('camofox_heading', { ...args, ...override }, CTX, BASE,
+        cfg({ allowedUserIds: ['other'] }))).rejects.toThrow(/host task/);
+    }
   });
 
   test('create_tab body carries url + userId + sessionKey', () => {

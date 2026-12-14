@@ -103,6 +103,27 @@ export const TOOL_DEFS = [
     },
   },
   {
+    name: 'camofox_heading',
+    description: 'Inspect a static heading by exact top URL, child frame URLs, section data-page, ID and text in the host task. Pass only its single-use ref with tabId to click within 30 seconds. Selection is not editable focus.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        tabId: { type: 'string' },
+        heading: {
+          type: 'object',
+          properties: {
+            top: { type: 'string' },
+            frames: { type: 'array', minItems: 1, maxItems: 8, items: { type: 'string' } },
+            page: { type: 'string' }, id: { type: 'string' }, text: { type: 'string' },
+          },
+          required: ['top', 'frames', 'page', 'id', 'text'],
+        },
+        ref: { type: 'string' },
+      },
+      required: ['tabId'],
+    },
+  },
+  {
     name: 'camofox_click',
     description:
       'Click an element in a Camoufox tab by ref (e.g., e1), CSS selector, or exact {x, y} coordinates. ' +
@@ -601,6 +622,14 @@ export function buildRequest(name, args, ctx) {
         responseKind: 'snapshot',
       };
     }
+    case 'camofox_heading':
+      return {
+        method: 'POST',
+        path: `/tabs/${encodeURIComponent(args.tabId)}/heading`,
+        auth: 'accessKey',
+        responseKind: 'json',
+        body: { userId, sessionKey, heading: args.heading, ref: args.ref },
+      };
     case 'camofox_click':
       return {
         method: 'POST',
@@ -889,6 +918,9 @@ export async function fetchSpec(baseUrl, spec, config) {
  */
 export async function runTool(name, args, ctx, baseUrl, config) {
   const { userId, sessionKey, ...rest } = args;
+  if (name === 'camofox_heading' && ((userId && userId !== ctx.userId) || (sessionKey && sessionKey !== ctx.sessionKey))) {
+    throw new Error('Heading requires the host task and profile');
+  }
   // A profile is a signed-in identity, so a host reaches only the ones its operator listed.
   if (userId && userId !== ctx.userId && !(config.allowedUserIds || []).includes(userId)) {
     throw new Error(`userId "${userId}" is not in CAMOFOX_MCP_USER_IDS`);

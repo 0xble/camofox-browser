@@ -118,6 +118,7 @@
     "tools": [
       "camofox_create_tab",
       "camofox_snapshot",
+      "camofox_heading",
       "camofox_click",
       "camofox_type",
       "camofox_upload",
