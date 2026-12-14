@@ -15,6 +15,8 @@ on:
     # no AGENTHOOK_* secrets) must not fail the calling workflow. A missing
     # required secret fails the caller at evaluation time, before any step runs.
     secrets:
+      # Optional: when any of the three is missing the notify step exits
+      # without posting, so callers can pass `secrets: inherit` from a fork.
       AGENTHOOK_URL:
         required: false
       AGENTHOOK_TOKEN:

@@ -1,9 +1,9 @@
 # Native handoff reliability fixes
 
-[PR #52](https://github.com/0xble/camofox-browser/pull/52) addressed two findings
-from [PR #51](https://github.com/0xble/camofox-browser/pull/51). This page records
-that investigation. The ongoing [shared identity contract](../../maintenance/shared-identity.md#native-main-display-app-hidden-handoff)
-owns maintenance of the behavior.
+[PR #52](https://github.com/0xble/camofox-browser/pull/52) addressed 2 findings
+from [PR #51](https://github.com/0xble/camofox-browser/pull/51). This investigation
+describes the former add-on controller. For current behavior, see the
+[AppKit-hidden handoff contract](shared-identity.md#appkit-hidden-handoff).
 
 ## Stable unavailable error
 
@@ -18,7 +18,7 @@ human control or unhide the application.
 ## Diagnosable degradation
 
 Prepare and attach failures emit a WARN at degradation time. The production
-logger is forwarded through both direct and parking-fallback launch paths.
+logger is forwarded through both direct and AppKit-hidden launch paths.
 Capability and `/health.visibility.handoffUnavailable` expose only the stage,
 stable code and `relaunchRequired: true`. Detailed causes remain in WARN logs,
 with profile paths and private HTTP endpoints redacted. No identity name or

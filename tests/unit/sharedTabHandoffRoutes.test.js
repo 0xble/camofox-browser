@@ -8,7 +8,7 @@ function response() {
   const res = { status: jest.fn(() => res), json: jest.fn(() => res) };
   return res;
 }
-function fixture({ parked = true, visibleOther = false, handoff = 'agent', headlessOnly = false } = {}) {
+function fixture({ background = true, visibleOther = false, handoff = 'agent', headlessOnly = false } = {}) {
   const page = { isClosed: () => false, bringToFront: jest.fn(async () => {}) };
   const tabState = { page, handoff };
   const humanControlledTabs = new Set(handoff === 'human' ? ['B'] : []);
@@ -19,7 +19,7 @@ function fixture({ parked = true, visibleOther = false, handoff = 'agent', headl
     open: jest.fn(async target => { expect(target).toBe(page); visible.set(2, { windowId: 2 }); }),
     release: jest.fn(async ({ page: target, all }) => { expect(target).toBe(page); expect(all).toBe(false); visible.delete(2); return true; }),
   };
-  const session = { sharedIdentity: true, headed: visible.size > 0, ...(parked ? { visibility } : {}) };
+  const session = { sharedIdentity: true, headed: visible.size > 0, ...(background ? { visibility } : {}) };
   let handler;
   const log = jest.fn();
   const withTabLock = jest.fn(async (_id, operation) => operation());
@@ -44,7 +44,7 @@ function fixture({ parked = true, visibleOther = false, handoff = 'agent', headl
 }
 
 test('human handoff on a headless-only identity preserves agent control', async () => {
-  const f = fixture({ parked: false, headlessOnly: true });
+  const f = fixture({ background: false, headlessOnly: true });
   const res = await f.request('human');
   expect(res.status).toHaveBeenCalledWith(409);
   expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ code: 'handoff_unavailable' }));
@@ -53,7 +53,7 @@ test('human handoff on a headless-only identity preserves agent control', async 
   expect(f.tabState.handoff).toBe('agent');
 });
 
-test('parked human handoff moves the requested window even with another window visible', async () => {
+test('background human handoff moves the requested window even with another window visible', async () => {
   const f = fixture({ visibleOther: true });
   const res = await f.request('human');
   expect(f.visibility.open).toHaveBeenCalledTimes(1);
@@ -95,7 +95,7 @@ test('failed human move reports error and retains agent control', async () => {
   expect(f.session.headed).toBe(false);
 });
 
-test.each([false, true])('agent return parks only this tab and recomputes headed (other visible=%s)', async visibleOther => {
+test.each([false, true])('agent return hides only this tab and recomputes headed (other visible=%s)', async visibleOther => {
   const f = fixture({ visibleOther, handoff: 'human' });
   const res = await f.request('agent');
   expect(f.visibility.release).toHaveBeenCalledWith({ all: false, page: f.page });
@@ -107,22 +107,22 @@ test.each([false, true])('agent return parks only this tab and recomputes headed
   expect(f.page.bringToFront).not.toHaveBeenCalled();
 });
 
-test('failed park still returns agent control, logs, and reports parked:false with live visibility', async () => {
+test('failed hide still returns agent control, logs, and reports hidden:false with live visibility', async () => {
   const f = fixture({ handoff: 'human' });
-  f.visibility.release.mockImplementationOnce(async () => { f.visibility.visible.clear(); throw new Error('park failed'); });
+  f.visibility.release.mockImplementationOnce(async () => { f.visibility.visible.clear(); throw new Error('hide failed'); });
   const res = await f.request('agent');
   expect(res.status).not.toHaveBeenCalled();
-  expect(res.json).toHaveBeenCalledWith({ ok: true, handoff: 'agent', focused: false, parked: false, reason: 'park failed' });
+  expect(res.json).toHaveBeenCalledWith({ ok: true, handoff: 'agent', focused: false, hidden: false, reason: 'hide failed' });
   expect(f.humanControlledTabs.has('B')).toBe(false);
   expect(f.tabState.handoff).toBe('agent');
   expect(f.session.headed).toBe(false);
-  expect(f.log).toHaveBeenCalledWith('warn', 'agent handoff park failed; agent control returned', { tabId: 'B', error: 'park failed' });
+  expect(f.log).toHaveBeenCalledWith('warn', 'agent handoff hide failed; agent control returned', { tabId: 'B', error: 'hide failed' });
   // The tab is not stuck: a later agent return succeeds normally.
   expect((await f.request('agent')).json).toHaveBeenCalledWith({ ok: true, handoff: 'agent', focused: false });
 });
 
 test('legacy handoff still brings the page forward and agent return does not park', async () => {
-  const f = fixture({ parked: false });
+  const f = fixture({ background: false });
   expect((await f.request('human')).json).toHaveBeenCalledWith({ ok: true, handoff: 'human', focused: true });
   expect(f.page.bringToFront).toHaveBeenCalledTimes(1);
   expect((await f.request('agent')).json).toHaveBeenCalledWith({ ok: true, handoff: 'agent', focused: false });

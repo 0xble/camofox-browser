@@ -46,6 +46,7 @@ function fixture({ connected = true, realClose = false } = {}) {
     browser: connected ? relaunched : { isConnected: () => false, close: async () => {} }, _browserClosePromise: null,
     browserRecoveryPromise: null, browserLaunchRecoveryGeneration: null,
     browserLaunchPromise: null, browserLaunchProxy: null, clearBrowserIdleTimer() {},
+    sessionTeardowns: new Map(),
     launchBrowserInstance: jest.fn(async () => { box.browser = relaunched; return relaunched; }),
     closeBrowserFully: jest.fn(async () => { box.browser = null; }),
     setTimeout, clearTimeout,

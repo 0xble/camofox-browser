@@ -27,6 +27,9 @@ test.each([
   ['last unsafe beta', { version: '158.0.1', release: 'beta.40' }, false],
   ['beta.41', { version: '158.0.1', release: 'beta.41' }, true],
   ['newer beta', { version: '158.0.1', release: 'beta.42' }, true],
+  ['v159.0-beta.43 without a patch component', { version: '159.0', release: 'beta.43' }, true],
+  ['158.0 without a patch component is below 158.0.1', { version: '158.0', release: 'beta.41' }, false],
+  ['four-component version', { version: '159.0.0.1', release: 'beta.43' }, false],
   ['unknown', undefined, false],
   ['malformed', { version: '158.0.1', release: 'beta.nope' }, false],
 ])('shared launch gates macOS humanize for %s', async (_name, metadata, expected) => {

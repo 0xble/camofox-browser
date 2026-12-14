@@ -63,18 +63,18 @@ function fixture({ headed = true, page = null } = {}) {
   const deps = {
     sessions, sharedIdentities: manager, identityTransitions, sharedIdentityRequests,
     sessionCreations: new Map(), userConcurrency: new Map(), tabLocks: new Map(),
-    humanControlledTabs: new Set(), sharedParkDisplay: null, CONFIG: { sharedIdentityAliases: {} },
+    humanControlledTabs: new Set(), CONFIG: { sharedIdentityAliases: {} },
     hasActivePageLeases: () => false,
     normalizeUserId: userId => userId,
-    sharedIdentityParked(userId) {
-      return Boolean(sessions.get(userId)?.visibility || deps.sharedParkDisplay);
+    sharedIdentityBackground(userId) {
+      return Boolean(sessions.get(userId)?.visibility);
     },
   };
   deps.identityBusy = serverFunction('identityBusy', deps, false);
   const opener = createSharedIdentityWindowOpener({
     manager, sessions, getSession: jest.fn(async userId => sessions.get(userId)), closeSession: jest.fn(),
     registerPage: jest.fn(() => 'personal-tab'), isBusy: deps.identityBusy,
-    parkingEnabled: false, transitionTimeoutMs: 50,
+    backgroundVisibilityEnabled: false, transitionTimeoutMs: 50,
   });
   deps.sharedIdentityWindow = opener;
   deps.transitionIdentity = serverFunction('transitionIdentity', deps, false);
@@ -86,7 +86,7 @@ function fixture({ headed = true, page = null } = {}) {
   const tracker = createSharedIdentityRequestTracker({
     getSessions: () => sessions, manager, normalizeUserId: deps.normalizeUserId,
     findTab: () => null, transitioning: userId => identityTransitions.has(userId) || opener.transitioning(userId),
-    requests: sharedIdentityRequests, parkedVisibility: () => false,
+    requests: sharedIdentityRequests, backgroundVisibility: () => false,
     unavailable: userId => opener.unavailable?.(userId) || null,
   });
   const request = async (action, body = {}) => {
@@ -158,7 +158,7 @@ describe('shared identity open deadline', () => {
     const getSession = jest.fn(async () => { throw new Error('relaunched after deadline'); });
     const opener = createSharedIdentityWindowOpener({
       manager, sessions, getSession, closeSession, registerPage: () => 'tab', isBusy: () => false,
-      parkingEnabled: false, transitionTimeoutMs: 50,
+    backgroundVisibilityEnabled: false, transitionTimeoutMs: 50,
     });
     const pending = opener.openWindow('personal');
     const captured = pending.then(() => null, error => error);
@@ -209,7 +209,7 @@ describe('shared identity open deadline', () => {
     expect(f.deps.identityTransitions.size).toBe(0);
   });
 
-  test('independent parked windows do not queue and cannot erase an older deadline', async () => {
+  test('independent background windows do not queue and cannot erase an older deadline', async () => {
     const f = fixture();
     const a = f.context.pages()[0];
     const b = { url: () => 'https://example.test/second', isClosed: () => false };
@@ -301,7 +301,7 @@ describe('shared identity open deadline', () => {
     expect(closeSharedTab).toHaveBeenCalledTimes(1);
   });
 
-  test('an existing parked session does not gate sibling tabs while getSession is pending', async () => {
+  test('an existing background session does not gate sibling tabs while getSession is pending', async () => {
     const page = { isClosed: () => false };
     const session = { context: { pages: () => [page] }, lastUsedPage: page,
       visibility: { visible: new Map(), open: jest.fn(async () => {}) } };

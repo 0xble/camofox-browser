@@ -46,7 +46,7 @@ describe('shared identity headed transition', () => {
   });
   afterEach(async () => fs.rm(root, { recursive: true, force: true }));
 
-  test.each([null, 'tab-a', 'missing'])('no-park show (%s) refuses to discard idle sibling input without explicit acceptance', async requested => {
+  test.each([null, 'tab-a', 'missing'])('legacy show (%s) refuses to discard idle sibling input without explicit acceptance', async requested => {
     const session = await opener.getSession('personal');
     const a = session.context.pages()[0], b = fakePage('https://example.test/form');
     a.input = 'unsaved A'; b.input = 'unsaved B';

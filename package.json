@@ -1,6 +1,6 @@
 {
   "name": "@askjo/camofox-browser",
-  "version": "1.16.0",
+  "version": "1.19.0",
   "description": "Headless browser automation server and OpenClaw plugin for AI agents - anti-detection, element refs, and session isolation",
   "type": "module",
   "main": "server.js",
@@ -36,38 +36,39 @@
   },
   "files": [
     "server.js",
-    "lib/",
-    "plugins/",
-    "camofox.config.json",
-    "plugin.ts",
     "plugin.js",
-    "dist/plugin.js",
-    "tsconfig.json",
     "openclaw.plugin.json",
-    "mcp/",
-    "bin/",
-    "scripts/",
-    "run.sh",
-    "Dockerfile",
-    "README.md",
-    "LICENSE",
-    "AGENTS.md",
-    "!**/*.test.js",
-    "!**/*.test.ts",
-    "!**/*.spec.js"
+    "camofox.config.json",
+    "bin/camofox-browser.js",
+    "lib/",
+    "mcp/server.mjs",
+    "mcp/package.json",
+    "mcp/lib/config.mjs",
+    "mcp/lib/cookies.mjs",
+    "mcp/lib/tool-contracts.mjs",
+    "plugins/persistence/index.js",
+    "plugins/vnc/index.js",
+    "plugins/vnc/plugin.json",
+    "plugins/vnc/spawn.js",
+    "plugins/vnc/vnc-launcher.js",
+    "plugins/vnc/vnc-watcher.sh",
+    "plugins/vnc/vnc-watcher-lib.sh",
+    "plugins/youtube/index.js",
+    "plugins/youtube/youtube.js",
+    "postinstall.js"
   ],
   "openclaw": {
     "extensions": [
-      "plugin.ts"
+      "plugin.js"
     ],
     "runtimeExtensions": [
       "plugin.js"
     ],
     "compat": {
-      "pluginApi": ">=2026.3.24-beta.2"
+      "pluginApi": ">=2026.9.4"
     },
     "build": {
-      "openclawVersion": "2026.5.3"
+      "openclawVersion": "2026.9.4"
     },
     "tools": [
       {
@@ -85,6 +86,10 @@
       {
         "name": "camofox_type",
         "description": "Type text into an element"
+      },
+      {
+        "name": "camofox_upload",
+        "description": "Attach files from the upload directory to an upload control"
       },
       {
         "name": "camofox_navigate",
@@ -111,6 +116,82 @@
         "description": "List open tabs for a user"
       },
       {
+        "name": "camofox_activate",
+        "description": "Bring a Camoufox tab to the front (focus/activate it)"
+      },
+      {
+        "name": "camofox_ax",
+        "description": "Get the raw accessibility tree of a Camoufox page (unfiltered, no element refs)"
+      },
+      {
+        "name": "camofox_actionables",
+        "description": "List the clickable and fillable elements on a Camoufox page as candidate interaction targets, each with its ref"
+      },
+      {
+        "name": "camofox_table_rows",
+        "description": "Read one page of rows from a table on a Camoufox page"
+      },
+      {
+        "name": "camofox_mouse_wheel",
+        "description": "Send a mouse wheel scroll over a specific element (by ref) or coordinate in a Camoufox tab"
+      },
+      {
+        "name": "camofox_drag",
+        "description": "Perform a trusted press-move-release mouse drag between two coordinates in a Camoufox tab"
+      },
+      {
+        "name": "camofox_init_script",
+        "description": "Register a script that runs in the page context before every subsequent navigation in a Camoufox tab"
+      },
+      {
+        "name": "camofox_export_storage_state",
+        "description": "Export the current session cookies and storage state (Playwright storageState format) for the current user"
+      },
+      {
+        "name": "camofox_import_local_storage",
+        "description": "Seed localStorage for one or more HTTP(S) origins in the current session"
+      },
+      {
+        "name": "camofox_back",
+        "description": "Go back one entry in a Camoufox tab's history"
+      },
+      {
+        "name": "camofox_forward",
+        "description": "Go forward one entry in a Camoufox tab's history"
+      },
+      {
+        "name": "camofox_refresh",
+        "description": "Reload the current page in a Camoufox tab"
+      },
+      {
+        "name": "camofox_press",
+        "description": "Press a single keyboard key in a Camoufox tab (e.g., Enter, Escape, Tab, ArrowDown)"
+      },
+      {
+        "name": "camofox_select",
+        "description": "Choose an option in a native <select> dropdown in a Camoufox tab, by ref or CSS selector"
+      },
+      {
+        "name": "camofox_viewport",
+        "description": "Set the viewport (window) size of a Camoufox tab in pixels"
+      },
+      {
+        "name": "camofox_wait",
+        "description": "Wait for a Camoufox page to settle before continuing: up to timeout ms, optionally until the network is idle, optionally dismissing a consent dialog"
+      },
+      {
+        "name": "camofox_extract",
+        "description": "Extract structured data from a Camoufox page using a JSON Schema describing the fields to pull out"
+      },
+      {
+        "name": "camofox_links",
+        "description": "List the links on a Camoufox page, with pagination"
+      },
+      {
+        "name": "camofox_images",
+        "description": "List the images on a Camoufox page"
+      },
+      {
         "name": "camofox_import_cookies",
         "description": "Import Netscape cookie file (requires CAMOFOX_API_KEY)"
       }
@@ -128,12 +209,11 @@
     "test:plugins": "NODE_OPTIONS='--experimental-vm-modules' jest --forceExit plugins/",
     "test:live": "RUN_LIVE_TESTS=1 NODE_OPTIONS='--experimental-vm-modules' jest --runInBand --forceExit tests/live",
     "test:debug": "DEBUG_SERVER=1 NODE_OPTIONS='--experimental-vm-modules' jest --runInBand --forceExit",
-    "plugin": "node scripts/plugin.js",
     "generate-openapi": "node scripts/generate-openapi.js",
     "version:sync": "node scripts/sync-version.js",
     "version": "node scripts/sync-version.js && node scripts/generate-openapi.js && git add openclaw.plugin.json mcp/package.json mcp/package-lock.json openapi.json",
-    "postinstall": "node scripts/postinstall.js",
-    "fetch-bin": "npx camoufox-js fetch"
+    "postinstall": "node postinstall.js",
+    "fetch-bin": "node lib/camoufox-download.js"
   },
   "dependencies": {
     "better-sqlite3": "13.0.1",
@@ -149,31 +229,37 @@
   "devDependencies": {
     "@types/node": "^22.0.0",
     "jest": "^30.4.2",
+    "openclaw": "2026.9.4",
     "pngjs": "^7.0.0",
     "typescript": "^5.7.0"
   },
   "overrides": {
-    "@jest/reporters": {
-      "glob": "13.0.6"
-    },
     "babel-plugin-istanbul": {
       "test-exclude": "8.0.0"
     },
-    "jest-config": {
-      "glob": "13.0.6"
-    },
-    "jest-runtime": {
-      "glob": "13.0.6"
-    },
-    "swagger-jsdoc": {
-      "glob": "13.0.6"
-    },
     "qs": "6.16.1",
     "fast-uri": "3.1.9",
-    "hono": "4.13.13"
+    "ip-address": "10.7.4",
+    "hono": "4.13.13",
+    "@modelcontextprotocol/sdk": "$@modelcontextprotocol/sdk",
+    "proxy-addr": "2.0.8",
+    "body-parser": "2.4.0",
+    "undici": "8.12.4",
+    "zod": "4.6.7",
+    "glob": "14.0.4",
+    "minimatch": "11.0.5",
+    "@hono/node-server": "2.1.6"
   },
   "bin": {
     "camofox-browser": "./bin/camofox-browser.js",
     "camofox-browser-mcp": "./mcp/server.mjs"
+  },
+  "peerDependencies": {
+    "openclaw": ">=2026.9.4"
+  },
+  "peerDependenciesMeta": {
+    "openclaw": {
+      "optional": true
+    }
   }
 }

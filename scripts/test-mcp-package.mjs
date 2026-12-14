@@ -10,23 +10,25 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { selectNpmCommand } from './lib/npm-command.mjs';
 
 const execFile = promisify(execFileCallback);
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const MCP_DIR = join(ROOT, 'mcp');
+const npm = selectNpmCommand({ platform: process.platform, env: process.env, execPath: process.execPath });
 const testDir = await mkdtemp(join(tmpdir(), 'camofox-browser-mcp-package-'));
 let tarball;
 
 try {
-  const { stdout } = await execFile('npm', ['pack', '--json'], { cwd: MCP_DIR });
-  const [{ filename }] = JSON.parse(stdout);
+  const { stdout } = await execFile(npm.file, [...npm.args, 'pack', '--json'], { cwd: MCP_DIR });
+  const [{ filename }] = Object.values(JSON.parse(stdout));
   tarball = join(MCP_DIR, filename);
 
   const installDir = join(testDir, 'install');
   await mkdir(installDir);
   // Keep the package boundary and npm prefix inside this temporary fixture.
   await writeFile(join(installDir, 'package.json'), JSON.stringify({ private: true }));
-  await execFile('npm', ['install', '--prefix', installDir, '--ignore-scripts', '--no-audit', '--no-fund', tarball], {
+  await execFile(npm.file, [...npm.args, 'install', '--prefix', installDir, '--ignore-scripts', '--no-audit', '--no-fund', tarball], {
     cwd: installDir,
   });
 
@@ -46,6 +48,15 @@ try {
     },
   });
   console.log('packed @askjo/camofox-browser-mcp smoke test passed');
+
+  // The root package also exposes this MCP server as a bin. Its file allowlist
+  // must include the manifest read by mcp/server.mjs at startup.
+  const { stdout: rootPackOutput } = await execFile('npm', ['pack', '--dry-run', '--json'], { cwd: ROOT });
+  const [rootPack] = Object.values(JSON.parse(rootPackOutput));
+  if (!rootPack.files.some(({ path }) => path === 'mcp/package.json')) {
+    throw new Error('root package is missing mcp/package.json required by its MCP bin');
+  }
+  console.log('root package includes the MCP server manifest');
 } finally {
   if (tarball) await rm(tarball, { force: true });
   await rm(testDir, { recursive: true, force: true });

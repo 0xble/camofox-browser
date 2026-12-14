@@ -19,8 +19,6 @@ describe('timed-out tab operations', () => {
     stateDir = mkdtempSync(join(tmpdir(), 'camofox-timeout-'));
     await startServer(0, {
       HANDLER_TIMEOUT_MS: '5000', CAMOFOX_SHARED_IDENTITIES: 'timeout-probe',
-      // This fixture budgets tab actions, not host-specific parking discovery.
-      CAMOFOX_PARK_DISPLAY: '__camofox_timeout_fixture_no_display__',
       CAMOFOX_SHARED_IDENTITY_MAP: '', CAMOFOX_SHARED_IDENTITY_EXTENSIONS: '',
       CAMOFOX_SHARED_PROFILE_DIR: join(stateDir, 'shared'), CAMOFOX_PROFILE_DIR: join(stateDir, 'profiles'),
       CAMOFOX_COOKIES_DIR: join(stateDir, 'cookies'), CAMOFOX_UPLOADS_DIR: join(stateDir, 'uploads'),
@@ -189,57 +187,51 @@ describe('timed-out tab operations', () => {
         status: 503, data: expect.objectContaining({ code: 'tab_busy', recovery: 'retry' }),
       });
       const handoff = value => client.request('POST', `/tabs/${tabId}/handoff`, { userId: client.userId, handoff: value });
-      if (process.platform === 'darwin') {
-        // App-hidden macOS: a human rescue of a busy tab intentionally skips
-        // the engine input lock (a wedged passkey prompt must still reach a
-        // human) and says so. Ordering still holds: the old mutation settles
-        // first, newer agent work never runs while a human holds the tab, and
-        // agent control resumes only after settlement.
+      const rescued = process.platform === 'darwin';
+      if (rescued) {
         await expect(handoff('human')).resolves.toMatchObject({
-          handoff: 'human', visible: true, targetUnconfirmed: true, operationMayStillBeRunning: true,
+          handoff: 'human', targetUnconfirmed: true, operationMayStillBeRunning: true,
         });
-        expect(gateResponse).toBeDefined();
-        gateResponse.end('settled');
-        const deadline = Date.now() + 5000;
-        for (;;) {
-          try {
-            await client.evaluate(tabId, 'window.actionOrder.push("stale")');
-            throw new Error('agent work ran while a human held the tab');
-          } catch (error) {
-            if (error.status === 409) break;
-            if (error.data?.code !== 'tab_busy' || Date.now() >= deadline) throw error;
-            await wait(50);
-          }
-        }
-        await handoff('agent');
-        expect((await client.evaluate(tabId, 'window.actionOrder')).result).toEqual(['old']);
-        return;
+      } else {
+        await expect(handoff('human')).rejects.toMatchObject({
+          status: 503, data: expect.objectContaining({ code: 'tab_busy', recovery: 'retry' }),
+        });
       }
-      await expect(handoff('human')).rejects.toMatchObject({
-        status: 503, data: expect.objectContaining({ code: 'tab_busy', recovery: 'retry' }),
-      });
       expect(gateResponse).toBeDefined();
       gateResponse.end('settled');
       // Poll only this operation's settling state, without replaying a mutation.
       const deadline = Date.now() + 5000;
-      for (;;) {
-        try {
-          expect((await client.evaluate(tabId, 'window.actionOrder')).result).toEqual(['old']);
-          break;
-        } catch (error) {
-          if (error.data?.code !== 'tab_busy' || Date.now() >= deadline) throw error;
-          await wait(50);
+      if (rescued) {
+        for (;;) {
+          try {
+            await client.evaluate(tabId, 'window.actionOrder');
+            throw new Error('human handoff unexpectedly released the tab');
+          } catch (error) {
+            if (error.data?.code === 'tab_handed_off') break;
+            if (error.data?.code !== 'tab_busy' || Date.now() >= deadline) throw error;
+            await wait(50);
+          }
         }
+      } else {
+        for (;;) {
+          try {
+            expect((await client.evaluate(tabId, 'window.actionOrder')).result).toEqual(['old']);
+            break;
+          } catch (error) {
+            if (error.data?.code !== 'tab_busy' || Date.now() >= deadline) throw error;
+            await wait(50);
+          }
+        }
+        expect((await client.evaluate(tabId, 'window.actionOrder.push("new"); window.actionOrder')).result).toEqual(['old', 'new']);
+        await expect(handoff('human')).resolves.toMatchObject({ handoff: 'human', focused: true });
+        await expect(client.evaluate(tabId, 'window.actionOrder.push("stale")')).rejects.toMatchObject({ status: 409 });
+        await expect(client.getSnapshot(tabId)).rejects.toMatchObject({
+          status: 409, data: expect.objectContaining({ code: 'tab_handed_off' }),
+        });
       }
-      expect((await client.evaluate(tabId, 'window.actionOrder.push("new"); window.actionOrder')).result).toEqual(['old', 'new']);
-      await expect(handoff('human')).resolves.toMatchObject({ handoff: 'human', focused: process.platform === 'darwin' ? expect.any(Boolean) : true });
-      await expect(client.evaluate(tabId, 'window.actionOrder.push("stale")')).rejects.toMatchObject({ status: 409 });
-      await expect(client.getSnapshot(tabId)).rejects.toMatchObject({
-        status: 409, data: expect.objectContaining({ code: 'tab_handed_off' }),
-      });
       await wait(100);
       await handoff('agent');
-      expect((await client.evaluate(tabId, 'window.actionOrder')).result).toEqual(['old', 'new']);
+      expect((await client.evaluate(tabId, 'window.actionOrder')).result).toEqual(rescued ? ['old'] : ['old', 'new']);
     } finally {
       await client.cleanup();
     }
@@ -276,4 +268,54 @@ describe('timed-out tab operations', () => {
       await client.cleanup();
     }
   }, 30000);
+
+  test('allows tab creation to finish its one-session recovery', () => {
+    const source = readFileSync(new URL('../../server.js', import.meta.url), 'utf8');
+    const start = source.indexOf("app.post('/tabs', async (req, res) => {");
+    const createRoute = source.slice(start, source.indexOf('// Navigate', start));
+
+    expect(source).toContain('function tabCreateRequestTimeoutMs()');
+    expect(source).toContain('return Math.max(requestTimeoutMs(), (NEW_PAGE_TIMEOUT_MS * 2) + 5000);');
+    // One deadline covers the build; it may be extended once for an in-flight
+    // cold build (tabCreateWarming.test.js).
+    expect(createRoute).toContain("}, tabCreateRequestTimeoutMs(), 'tab create', {");
+  });
+
+  test('a caller timeoutMs outlives the handler timeout on the same tab', async () => {
+    const client = createClient(serverUrl);
+    const { tabId } = await client.createTab();
+    const evaluate = (expression, timeoutMs) => client.request(
+      'POST', `/tabs/${tabId}/evaluate`, { userId: client.userId, expression, timeoutMs }, { timeout: 20000 });
+
+    try {
+      // The handler timeout is 5000 here; the caller's budget lets this run longer.
+      expect((await evaluate('new Promise(r => setTimeout(() => r(7), 7000))', 10000)).result).toBe(7);
+      expect((await evaluate('1')).result).toBe(1);
+    } finally {
+      await client.cleanup();
+    }
+  }, 30000);
+
+  test('rejects a timeoutMs outside 1000..900000', async () => {
+    const client = createClient(serverUrl);
+    const { tabId } = await client.createTab();
+
+    try {
+      for (const timeoutMs of [999, 900001, 'soon', 1500.5]) {
+        const error = await client.request(
+          'POST', `/tabs/${tabId}/evaluate`, { userId: client.userId, expression: '1', timeoutMs }).catch(e => e);
+        expect(error.status).toBe(400);
+      }
+    } finally {
+      await client.cleanup();
+    }
+  }, 30000);
+
+  test('reports the cgroup memory reading on /health', async () => {
+    const health = await (await fetch(`${serverUrl}/health`)).json();
+    const cgroup = health.memory.cgroup;
+    if (cgroup === null) return; // not on cgroup v2
+    expect(Number.isInteger(cgroup.usedMb)).toBe(true);
+    expect(typeof cgroup.atCap).toBe('boolean');
+  });
 });

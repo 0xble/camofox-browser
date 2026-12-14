@@ -30,8 +30,6 @@ describe('shared persistent identity lifecycle over HTTP', () => {
   beforeAll(async () => {
     profileDir = await fs.mkdtemp(path.join(os.tmpdir(), 'camofox-shared-lifecycle-'));
     await startServer(0, {
-      // These checkpoint/relaunch regressions explicitly exercise the no-display fallback.
-      CAMOFOX_PARK_DISPLAY: 'off',
       CAMOFOX_SHARED_IDENTITIES: userId,
       CAMOFOX_SHARED_PROFILE_DIR: profileDir,
       CAMOFOX_PROFILE_DIR: path.join(profileDir, 'ephemeral'),
@@ -248,7 +246,7 @@ describe('shared persistent identity lifecycle over HTTP', () => {
     }
   }, 90000);
 
-  test('no-park release/show preserve idle siblings and unsaved input', async () => {
+  test('background release/show preserve idle siblings and unsaved input', async () => {
     const a = await request('POST', '/tabs', { userId, sessionKey: 'no-park-a', url: `${testSiteUrl}/form` });
     const b = await request('POST', '/tabs', { userId, sessionKey: 'no-park-b', url: `${testSiteUrl}/form` });
     expectOk(a); expectOk(b);
@@ -278,7 +276,7 @@ describe('shared persistent identity lifecycle over HTTP', () => {
     }
     const health = await request('GET', '/health');
     expectOk(health);
-    expect(health.data).toMatchObject({ ok: true, visibility: { mode: hidesApplication ? 'app-hidden' : 'disabled', parking: false, restartRequiredSessions: hidesApplication ? 0 : 1 } });
+    expect(health.data).toMatchObject({ ok: true, visibility: { mode: hidesApplication ? 'app-hidden' : 'unsupported', restartRequiredSessions: hidesApplication ? 0 : 1 } });
     await request('DELETE', `/sessions/${userId}`);
   }, 90000);
 

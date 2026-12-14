@@ -114,6 +114,6 @@ describe('indicator at launch', () => {
     await launch(true, null);
     expect(launched.map(options => options.addons)).toEqual([undefined, undefined]);
     expect(prepareRuntimeAddons).not.toHaveBeenCalled();
-    expect(await fs.readdir(profile)).toEqual(['xulstore.json']);
+    expect(await fs.readdir(profile)).toEqual([]);
   });
 });

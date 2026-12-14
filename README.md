@@ -83,7 +83,15 @@ The Docker image includes yt-dlp. For local dev, install it for the `/youtube/tr
 openclaw plugins install @askjo/camofox-browser
 ```
 
-**Tools:** `camofox_create_tab`  |  `camofox_snapshot`  |  `camofox_click`  |  `camofox_type`  |  `camofox_navigate`  |  `camofox_scroll`  |  `camofox_screenshot`  |  `camofox_close_tab`  |  `camofox_list_tabs`  |  `camofox_import_cookies`
+**Full HTTP ↔ agent-tool parity.** Every browser action Camofox exposes over HTTP is also a first-class MCP / OpenClaw tool, defined once in a single shared contract (`mcp/lib/tool-contracts.mjs`) so the two front doors can never drift. A build-time parity gate (`tests/unit/mcpHttpParity.test.js`) fails if a new browser action is added to the HTTP API without a matching tool. There are **31 tools**:
+
+**Tabs & navigation:** `camofox_create_tab` | `camofox_list_tabs` | `camofox_close_tab` | `camofox_activate` | `camofox_navigate` | `camofox_back` | `camofox_forward` | `camofox_refresh` | `camofox_wait`
+
+**Reading the page:** `camofox_snapshot` | `camofox_ax` | `camofox_actionables` | `camofox_table_rows` | `camofox_links` | `camofox_images` | `camofox_extract` | `camofox_screenshot`
+
+**Interacting:** `camofox_click` | `camofox_type` | `camofox_press` | `camofox_select` | `camofox_scroll` | `camofox_mouse_wheel` | `camofox_drag` | `camofox_upload` | `camofox_viewport`
+
+**Scripting & state:** `camofox_evaluate` | `camofox_init_script` | `camofox_import_cookies` | `camofox_export_storage_state` | `camofox_import_local_storage`
 
 ### Standalone
 
@@ -129,7 +137,7 @@ make fetch
 
 # Override arch or version explicitly
 make up ARCH=x86_64
-make up VERSION=158.0.1 RELEASE=beta.41
+make up VERSION=159.0 RELEASE=beta.43
 ```
 
 #### Windows
@@ -562,7 +570,9 @@ curl -X POST http://localhost:9377/tabs/TAB_ID/navigate \
 |--------|----------|-------------|
 | `GET` | `/tabs/:id/snapshot` | Accessibility snapshot with element refs. Query params: `includeScreenshot=true` (add base64 PNG), `offset=N` (paginate large snapshots) |
 | `POST` | `/tabs/:id/click` | Click element by ref or CSS selector |
+| `POST` | `/tabs/:id/drag` | Perform an atomic trusted mouse drag from `{start:{x,y}}` to `{end:{x,y}}`; optional `steps`, `durationMs`, and `button` |
 | `POST` | `/tabs/:id/type` | Type text into element |
+| `POST` | `/tabs/:id/upload` | Attach files from `CAMOFOX_UPLOADS_DIR` to an upload control (`path`, optional `ref`/`selector`, `timeout`) |
 | `POST` | `/tabs/:id/press` | Press a keyboard key |
 | `POST` | `/tabs/:id/scroll` | Scroll page (up/down/left/right) |
 | `POST` | `/tabs/:id/navigate` | Navigate to URL or search macro |
@@ -570,7 +580,7 @@ curl -X POST http://localhost:9377/tabs/TAB_ID/navigate \
 | `GET` | `/tabs/:id/links` | Extract all links on page |
 | `GET` | `/tabs/:id/images` | List `<img>` elements. Query params: `includeData=true` (return inline data URLs), `maxBytes=N`, `limit=N` |
 | `GET` | `/tabs/:id/downloads` | List captured downloads. Query params: `includeData=true` (base64 file data), `consume=true` (clear after read), `maxBytes=N` |
-| `GET` | `/tabs/:id/screenshot` | Take screenshot |
+| `GET` | `/tabs/:id/screenshot` | Take screenshot. Query params: `fullPage=true` (capture the full scrollable page) |
 | `POST` | `/tabs/:id/back` | Go back |
 | `POST` | `/tabs/:id/forward` | Go forward |
 | `POST` | `/tabs/:id/refresh` | Refresh page |
@@ -605,6 +615,7 @@ Uses [yt-dlp](https://github.com/yt-dlp/yt-dlp) when available (fast, no browser
 | `GET` | `/tabs/:tabId/downloads` | List captured browser downloads and saved current-resource PDFs |
 | `POST` | `/tabs/:tabId/fetch-current-resource` | Save the current inline PDF with its browser-session authentication as a download artifact |
 | `GET` | `/sessions/:userId/storage_state` | Export persisted browser storage ([VNC plugin](plugins/vnc/)) |
+| `POST` | `/sessions/:userId/front` | Raise the user's newest window on the shared display ([VNC plugin](plugins/vnc/)) |
 | `DELETE` | `/sessions/:userId/storage_state` | Reset the live session and delete its persisted browser storage ([persistence plugin](plugins/persistence/)) |
 
 ## Search Macros
@@ -640,11 +651,11 @@ Browser behavior can be tuned in `camofox.config.json`:
 | `CAMOFOX_EVALUATE_MAX_BODY_SIZE` | Max JSON request body size for `POST /tabs/:tabId/evaluate`; other JSON routes remain limited to `100kb`. | `1mb` |
 | `CAMOFOX_LOCALE` | Locale for an explicitly configured direct-session identity. Must be set with `CAMOFOX_TIMEZONE`. | - |
 | `CAMOFOX_TIMEZONE` | IANA timezone for an explicitly configured direct-session identity. Must be set with `CAMOFOX_LOCALE`. | - |
+| `CAMOFOX_OS` | OS used for the browser fingerprint: `windows`, `macos` or `linux`. Some bot managers reject Linux fingerprints, so Linux containers may want `windows`. | host OS |
 | `CAMOUFOX_EXECUTABLE` | External Camoufox executable to use instead of downloading/launching the bundled cache. Must point to a Camoufox bundle with sibling resources. | - |
 | `CAMOUFOX_EXECUTABLE_PATH` | Compatibility alias for `CAMOUFOX_EXECUTABLE` | - |
 | `CAMOFOX_EXECUTABLE_PATH` | Compatibility alias for `CAMOUFOX_EXECUTABLE` | - |
 | `CAMOFOX_DISABLE_DEFAULT_ADDONS` | Set to `1`/`true` to skip downloading and launching the default uBlock Origin (UBO) addon. Useful for deployments where the addons.mozilla.org download is unreliable or unwanted (a failed download otherwise leaves a broken addon cache that blocks startup). | `0` |
-| `CAMOFOX_PARK_DISPLAY` | macOS NSScreen name used to park shared-identity windows (for example `DeskPad Display`). Unset selects only a virtual display named DeskPad, Virtual, or a BetterDisplay dummy, never an arbitrary physical monitor. `off` or a missing virtual display uses a hidden headed application on macOS, preserving live tabs during handoff. Non-macOS hosts retain the legacy headless/relaunch behavior. | first matching virtual display |
 | `CAMOFOX_SHARED_IDENTITY_EXTENSIONS` | JSON map of shared identity (alias or userId) to `[{"id","path","sha256"}]`. Each signed `.xpi` whose SHA-256 matches is installed into that identity's persistent profile before launch. Previously managed extensions no longer listed are removed. Human-installed extensions are untouched. | unset (none) |
 | `CAMOFOX_IDENTITY_COLORS` | JSON map of shared-identity alias to a `#rrggbb` brand color for the headed window chrome. The toolbar keeps that hue and darkens only until white text meets WCAG AA (4.5:1); the frame is a darker shade of the same hue. Unmapped aliases and invalid entries keep the sorted-alias palette. | unset (palette) |
 | `CAMOFOX_COOKIES_DIR` | Directory for cookie files | `~/.camofox/cookies` |
@@ -659,8 +670,11 @@ Browser behavior can be tuned in `camofox.config.json`:
 | `BROWSER_IDLE_TIMEOUT_MS` | Kill browser when idle (0 = never) | `300000` (5min) |
 | `CAMOFOX_INTERACTIVE` | `desktop` opens a local browser window; `off` forces headless operation and disables named-identity window handoff; `auto` allows the default named-identity handoff | `auto` (bundled config) |
 | `HANDLER_TIMEOUT_MS` | Max time for any handler | `30000` (30s) |
+| `CAMOFOX_SHUTDOWN_TIMEOUT_MS` | Maximum time graceful shutdown waits for persistence checkpoints and browser/session cleanup before forcing exit. Must be a positive integer. | `45000` (45s) |
 | `MAX_CONCURRENT_PER_USER` | Concurrent request cap per user | `3` |
-| `MAX_OLD_SPACE_SIZE` | Node.js V8 heap limit (MB) | `128` |
+| `MAX_OLD_SPACE_SIZE` | Node.js V8 JavaScript-heap limit (MB), passed to `node --max-old-space-size`. Raise it (e.g. `256`/`512`) if the Node process hits heap-allocation errors under heavy load. Note: this caps only the JS heap -- it does **not** bound the Camoufox/Firefox process tree or large external buffers (screenshots, download artifacts), which are the usual drivers of native-memory growth. For those, see `BROWSER_RSS_RESTART_THRESHOLD_MB` and `NATIVE_MEM_RESTART_THRESHOLD_MB`. | `128` |
+| `BROWSER_RSS_RESTART_THRESHOLD_MB` | Restart the browser when the Camoufox/Firefox process-tree RSS grows past this. Runs in both idle and active phases (active-phase restarts close live sessions first, so clients get a retryable `503`). | `1500` |
+| `NATIVE_MEM_RESTART_THRESHOLD_MB` | Restart the browser when Node's native (non-heap) memory grows past this above its idle baseline. Checked only while idle. | `300` |
 | `PROXY_STRATEGY` | Proxy mode: `backconnect` (rotating sticky sessions) or blank (single endpoint) | - |
 | `PROXY_PROTOCOL` | Proxy protocol: `http`, `https`, `socks4`, or `socks5`. | `http` |
 | `PROXY_PROVIDER` | Provider name for session format (e.g. `decodo`) | `decodo` |
@@ -679,6 +693,8 @@ Browser behavior can be tuned in `camofox.config.json`:
 | `CAMOFOX_CRASH_REPORT_RATE_LIMIT` | Max telemetry reports per hour | `10` |
 | `ENABLE_VNC` | Enable VNC plugin for interactive browser access (`1`) | - |
 | `VNC_PASSWORD` | Password for VNC access (recommended in production) | - |
+| `VNC_BIND` | noVNC listen address; set `0.0.0.0` to reach noVNC through a published container port | `127.0.0.1` |
+| `VNC_RFB_BIND` | Native VNC listen address; non-loopback requires `VNC_PASSWORD` and does not change with `VNC_BIND` | `127.0.0.1` |
 | `NOVNC_PORT` | noVNC web UI port | `6080` |
 
 ## Interactive desktop browser
@@ -697,7 +713,7 @@ Or set the same preference in `camofox.config.json` and restart the server:
 }
 ```
 
-The environment variable overrides the file setting. For a service without a GUI session, set `CAMOFOX_INTERACTIVE=off` (or `interactive.mode: "off"` in the config file). This also keeps named persistent profiles headless, even on macOS with a parking display. Requests to open, focus, or hand off a named identity to a human return `409` with `handoff_unavailable`. Use `auto` or omit the setting to retain named-identity window handoff. Desktop handoff is intended for a person using the same machine; the setting does not expose a remote browser-control service.
+The environment variable overrides the file setting. For a service without a GUI session, set `CAMOFOX_INTERACTIVE=off` (or `interactive.mode: "off"` in the config file). This keeps named persistent profiles headless and returns `409` with `handoff_unavailable` for window handoff. Use `auto` or omit the setting to retain named-identity window handoff. Desktop handoff is intended for a person using the same machine; the setting does not expose a remote browser-control service.
 
 ## Architecture
 
@@ -713,112 +729,15 @@ Browser Instance (Camoufox)
 
 Sessions auto-expire after 30 minutes of inactivity. The browser itself shuts down after 5 minutes with no active sessions, and relaunches on the next request.
 
-#### Parked shared-identity windows (macOS)
+#### Background shared-identity windows (macOS)
 
-A named shared identity can keep one headed persistent context on a dedicated,
-composited secondary display. Set `CAMOFOX_PARK_DISPLAY="DeskPad Display"` to
-select DeskPad by NSScreen name; unset selects only a display whose name identifies
-DeskPad, a Virtual display, or a BetterDisplay dummy. A physical secondary monitor
-is never selected implicitly. The
-parked browser windows must remain drawn, not minimized or hidden. DeskPad's
-mirror window can be minimized without minimizing the browsers on its display.
-The main display is never eligible, even if it is named DeskPad. Display discovery
-is refreshed on creation, visibility commands, and health checks. Disconnecting,
-reconnecting, promoting a display to main, or resizing it does not require a server restart.
+Named shared identities stay headed so their tabs, forms, popups and login state remain available for human handoff. On macOS, Camofox hides each identity application through AppKit after launch. `/browser/identities/:userId/open`, `/focus`, and human handoff unhide the same application and bring the requested page forward. Agent handoff hides it again without closing or relaunching the context.
 
-On these installations, `/browser/identities/:userId/open` with `{ "tabId": "..." }`
-moves only the requested tab's window to the main display and focuses it. A
-stale tab ID creates a new parked page before showing it, never an unrelated
-tab. `/focus` accepts the same optional tab ID and shows the requested window.
-`/release` with `{ "tabId": "..." }` parks only that tab's current window (unknown
-IDs return 404); without a tab ID it parks the latest handoff window. Idle release parks the
-identity's visible windows except any window holding a tab under human handoff, so a checkout or
-sign-in in progress stays on the main display. An agent handoff return whose park fails still
-returns control to the agent and reports `parked: false` with a `reason`. Neither operation closes or relaunches the context,
-drops registered tabs, or gates another caller's requests. New automation tabs
-are created in independently parked windows, including while a handoff is shown.
-Human-created popup and Cmd+N windows inherit an active handoff's visibility;
-they are not sent to the parking display during authentication or checkout.
-Parked contexts stay alive until explicit session deletion, shutdown, or a real
-browser failure. Idle agent tabs and managed popups that are verified hidden or
-parked release their slots after five minutes by default, on the next 60-second
-sweep; at the tab cap the oldest eligible idle page is reclaimed immediately.
-Managed popups are associated with their parked window when they are
-registered, with one bounded locate retry inside cleanup, so a parked popup is
-reclaimable on the same terms in parking mode too. A popup whose window or
-native parked proof cannot be established within that bound stays protected
-until a later pass can prove it; cleanup never closes on unknown visibility.
-Desktop keyboard/mouse use in unrelated apps does not postpone this cleanup.
-`CAMOFOX_HIDDEN_TAB_IDLE_MIN` overrides the agent-idle threshold (`0` disables
-cleanup); ordinary non-shared sessions retain their 30-minute default. The most
-recent agent tab, visible or handed-off windows, active/queued operations,
-creation leases and downloads remain protected. Unknown visibility fails closed.
-The separate headed-window idle-release policy retains its desktop HID gate.
+Native hidden-state readback confirms every hide and show operation. The browser process is resolved from the server's descendants and the exact profile path. No virtual display, browser extension, Accessibility grant or Screen Recording grant is required. `CAMOFOX_INTERACTIVE=off` keeps named identities headless and returns `handoff_unavailable` for window handoff.
 
-The launch omits Playwright's `-foreground` argument. A private loopback bridge
-and temporary WebExtension move windows; the identity indicator and persistent
-profile extensions keep their existing launch paths. API-created pages are
-associated with their window at creation; managed popups are associated when
-the popup is registered, against the window its creation classification
-already parked. A UI-created page is located once
-using a temporary title marker with short retries for SPAs that rewrite titles,
-then the latest app title is restored. The tab's current window is resolved on
-every subsequent command. Commands expire and are acknowledged; late creates
-are closed, and late shows are re-parked. Commands for one window are serialized.
-An extension initialization or attach failure closes the attempted parked context
-and logs one warning before launching a hidden application on macOS (the legacy path on other hosts).
+On non-macOS hosts, legacy headless identities require an explicit restart acceptance before a show can discard live tab state. `/release` with `{ "all": true }` explicitly accepts releasing the whole legacy identity.
 
-Camoufox spoofs the geometry the WebExtension `windows` API reports, so every
-park is verified against native window bounds before it is acknowledged. The
-server reads `CGWindowListCopyWindowInfo` through `/usr/bin/osascript` and selects
-the on-screen, layer-0 windows owned by this server's own browser process for
-that profile. It never matches window titles. macOS returns window titles
-(`kCGWindowName`) of other processes only when the TCC-responsible process has
-Screen Recording permission. A launchd-started server is its own responsible
-process, so titles are hidden there. Owner PID, layer and bounds are always
-returned, so native verification needs no Screen Recording, Accessibility or
-Automation grant. Verification passes when every unparked browser window is
-accounted for by an active handoff, an in-flight show, or an already reported
-failure. A readback failure, such as a slow osascript or a list captured
-mid-update, is retried inside the same bounded loop. A failure that persists
-is logged as `native window readback failed` and reported as a parking failure
-for that window only after startup. A first-launch native-readback failure that
-reaches the add-on's `readyError` instead fails attachment and invokes the
-initial-launch fallback described above. It can close and relaunch the newly attempted
-context before any caller's tabs exist. A normal window parking failure at startup
-is reported without stopping command handling for the other windows.
-
-When an active parking context loses its display, new tabs use ordinary creation
-in the same context. They are not guaranteed hidden. Show and release return 409
-`parking_unavailable` rather than moving windows to stale coordinates or closing
-the context. Reconnecting an eligible secondary display re-enables parking with
-fresh geometry in that same context, preserving sibling tabs and in-memory state.
-
-On macOS, contexts initially launched without parking (including
-`CAMOFOX_PARK_DISPLAY=off`) start headed and immediately hide their own application
-through AppKit. Open unhides that same application and focuses the requested page.
-Release hides it again, without closing the context, replacing pages, or losing
-form input and popup state. Native hidden-state readback must confirm the change.
-The PID is resolved from this server's descendants and the exact profile on every
-operation, with no title matching, Accessibility, or Screen Recording grant.
-Unlike parking, hiding is identity-wide: all its windows hide together, and a
-release leaves the application visible while another tab is human-controlled.
-A failed hide/show reports an error without destroying established tabs.
-
-Legacy contexts on non-macOS hosts cannot turn a headless process into a headed one in place. Show refuses with 409
-`context_restart_required` while live tabs exist. Only `/open` with
-`{ "allowRestart": true }` explicitly accepts discarding all live tab state and
-restoring at most 1 URL. No-park release likewise refuses to close live tabs with
-409 `context_close_required`, even when a `tabId` is supplied. `/release` with
-`{ "all": true }` explicitly accepts releasing the whole legacy identity. Do not
-combine `all` and `tabId`. Existing legacy contexts remain legacy until an
-explicitly accepted restart or close. New contexts discover the reconnected display normally.
-
-`/health` keeps liveness separate from `visibility`: `mode` reports `parking`,
-`app-hidden`, `unavailable`, `disabled`, `unsupported`, or `unconfigured`; `parking` reports
-display eligibility. `sameContextSessions`, `restartRequiredSessions`, and
-`failedWindows` distinguish same-context controllers, legacy headless contexts,
-and window verification failures. A missing display alone does not make liveness fail.
+`/health.visibility.mode` reports `app-hidden`, `disabled`, `unsupported`, or `unconfigured`. `sameContextSessions` counts live AppKit-hidden identities and `restartRequiredSessions` counts legacy contexts that need an explicit headed transition.
 
 
 When a session's tab limit is reached, the oldest/least-used tab is automatically recycled instead of returning an error -- so long-running agent sessions don't hit dead ends.

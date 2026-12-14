@@ -43,7 +43,17 @@ describe('tabNotFoundResponse', () => {
     });
   });
 
-  test.each([300000, 300001, 600000])('age %i returns 404 at and beyond the grace boundary', age => {
+  test.each([300000, 300001, 600000])('age %i returns 410 inside the 30 minute restart window', age => {
+    expect(response(uuid, { age })).toEqual({
+      status: 410,
+      body: {
+        error: 'Tab no longer exists (browser was restarted). Create a new tab.',
+        code: 'browser_restarted',
+      },
+    });
+  });
+
+  test.each([1800000, 1800001, 3600000])('age %i returns 404 at and beyond the grace boundary', age => {
     expect(response(uuid, { age })).toEqual({ status: 404, body: { error: 'Tab not found' } });
   });
 
