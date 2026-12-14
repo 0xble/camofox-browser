@@ -51,6 +51,12 @@ try {
       if (mode === 'shared') h.parentElement.dataset.shared = 'true';
       if (mode === 'other') h.parentElement.dataset.page = 'warm';
       if (mode === 'input') h.replaceChildren(Object.assign(document.createElement('input'), { type: 'password' }));
+      if (mode === 'unmarked') delete h.parentElement.dataset.page;
+      if (mode === 'caret') window.getSelection().collapse(h, 0);
+      if (mode === 'ignored') h.onclick = () => {};
+      if (mode === 'editor') h.onclick = () => {
+        h.contentEditable = 'true'; h.focus(); window.getSelection().collapse(h.firstChild, 0);
+      };
       if (mode === 'focusable') { h.tabIndex = -1; h.onclick = () => h.focus(); }
       if (mode === 'redirect') h.onclick = () => document.querySelector('button').focus();
     }, command);
