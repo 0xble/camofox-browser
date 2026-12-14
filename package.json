@@ -80,6 +80,10 @@
         "description": "Get accessibility snapshot with element refs"
       },
       {
+        "name": "camofox_heading",
+        "description": "Inspect a static heading in its exact frame and section, then click it by single-use ref"
+      },
+      {
         "name": "camofox_click",
         "description": "Click an element by ref or CSS selector"
       },
