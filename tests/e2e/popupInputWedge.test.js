@@ -14,6 +14,12 @@ import registerHardening from '../../plugins/local-hardening/index.js';
 // mouse input. Keyboard input never took this path.
 
 const BOUND_MS = 12000;
+// daijro/camoucat v159.0-beta.43, browser/additions/juggler/TargetRegistry.js:
+// kActivationSlotBudgetMs bounds the abandoned switch, not the next move.
+// Closing the popup rejects its Playwright click but can leave that slot busy
+// for 30 s (observed 29.7 s queued). Only the interrupted switch gets 1 slot
+// before the usual input deadline. See browser/tests/playwright/patches/tab-switch-budget.py.
+const ACTIVATION_SLOT_MS = 30000;
 const BUSY_MS = 20000;
 const POPUPS = {
   // A content process that does not yield, as a heavy SPA boot does. It
@@ -49,11 +55,11 @@ afterAll(async () => {
   if (site) await new Promise(resolve => site.close(resolve));
 });
 
-async function bounded(promise) {
+async function bounded(promise, timeout = BOUND_MS) {
   let timer;
   try {
     await Promise.race([promise, new Promise((_, reject) => {
-      timer = setTimeout(() => reject(new Error('timed out')), BOUND_MS);
+      timer = setTimeout(() => reject(new Error('timed out')), timeout);
     })]);
     return 'ok';
   } catch (error) {
@@ -98,10 +104,18 @@ async function popupClose({ popupPage, hardened = false, settleFirst = false }) 
     await pending;
     const sibling = await context.newPage();
     await sibling.goto(url);
-    return {
-      keyboard: await bounded(sibling.locator('#i').press('a')),
-      mouse: await bounded(sibling.mouse.move(40, 40)),
+    const keyboard = await bounded(sibling.locator('#i').press('a'));
+    const interrupted = popupPage === 'busy' && !settleFirst;
+    const move = async () => {
+      // An expired command must not count as a delivered move.
+      await sibling.evaluate(() => {
+        window.moved = new Promise(resolve => addEventListener('mousemove', () => resolve(true), { once: true }));
+      });
+      await sibling.mouse.move(40, 40);
+      await sibling.evaluate(() => window.moved);
     };
+    const mouse = await bounded(move(), interrupted ? ACTIVATION_SLOT_MS + BOUND_MS : BOUND_MS);
+    return { keyboard, mouse };
   } finally {
     await Promise.race([browser.close(), new Promise(resolve => setTimeout(resolve, 5000))]);
   }

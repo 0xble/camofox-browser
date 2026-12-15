@@ -1,6 +1,7 @@
 import { jest } from '@jest/globals';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
+import net from 'node:net';
 import path from 'node:path';
 
 const config = {
@@ -38,15 +39,21 @@ beforeEach(() => {
     ok: true, json: async () => ({ browserRunning: true }),
   });
 });
-afterEach(() => fetchMock.mockRestore());
+afterEach(() => jest.restoreAllMocks());
 
 test('fresh fixture whitelists engine/display inputs and owns all writable roots', async () => {
+  const listen = jest.spyOn(net.Server.prototype, 'listen');
+  const address = jest.spyOn(net.Server.prototype, 'address');
   let root;
   const result = await helper.withFreshServer(async url => {
     const { options } = processes[0];
     root = options.env.HOME;
     expect(url).toBe(`http://127.0.0.1:${options.port}`);
-    expect(options.port).toBeGreaterThanOrEqual(41000);
+    // Ephemeral ranges vary by OS. Use the port the loopback probe actually got.
+    expect(listen).toHaveBeenCalledWith(0, '127.0.0.1', expect.any(Function));
+    expect(options.port).toBeGreaterThan(0);
+    expect(address.mock.results.some(({ value }) =>
+      value?.address === '127.0.0.1' && value.port === options.port)).toBe(true);
     expect(options.env).toEqual({
       PATH: '/test/bin', HOME: root, TMPDIR: root,
       CAMOUFOX_INSTALL_DIR: process.env.CAMOUFOX_INSTALL_DIR || '/installed/engine',
