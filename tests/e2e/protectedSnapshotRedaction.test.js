@@ -51,6 +51,20 @@ describe('snapshots after protected entry never return the written value', () =>
       }
       expect(after.snapshot).toContain('textbox "Card number"');
       expect(after.structure.forms[0].fields.every(field => !('value' in field))).toBe(true);
+
+      // Ordinary page reads of the protected page are scrubbed too: an
+      // evaluate result (value, object key, screenshot-shaped object), a page
+      // exception quoting the field, and link text that mirrors it.
+      const evaluate = expression => client.request('POST', `/tabs/${tabId}/evaluate`, { userId: client.userId, expression });
+      const read = await evaluate(`(() => { const v = document.getElementById('pan').value; return { v, [v]: 1, screenshot: { data: v, mimeType: 'image/png' } }; })()`);
+      expect(JSON.stringify(read)).not.toContain(TEST_PAN);
+      const thrown = await evaluate(`(() => { throw new Error('bad ' + document.getElementById('pan').value); })()`).then(() => null, err => err);
+      expect(thrown?.status).toBeGreaterThanOrEqual(400);
+      expect(JSON.stringify(thrown?.data ?? {})).not.toContain(TEST_PAN);
+      await evaluate(`(() => { const a = document.createElement('a'); a.href = 'https://example.com/'; a.textContent = 'Card ' + document.getElementById('pan').value; document.body.append(a); return true; })()`);
+      const links = await client.request('GET', `/tabs/${tabId}/links?userId=${encodeURIComponent(client.userId)}`);
+      expect(links.links.some(link => link.url === 'https://example.com/')).toBe(true);
+      expect(JSON.stringify(links)).not.toContain(TEST_PAN);
     } finally {
       await client.cleanup();
     }

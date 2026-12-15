@@ -1,5 +1,5 @@
 import { describe, test, expect } from '@jest/globals';
-import { markProtectedPage, isProtectedPage, redactAriaValues, redactStructureValues, redactTableRows, scrubDeep, REDACTED_VALUE } from '../../lib/protected-redaction.js';
+import { markProtectedPage, isProtectedPage, redactAriaValues, redactStructureValues, redactTableRows, scrubDeep, scrubbedError, REDACTED_VALUE } from '../../lib/protected-redaction.js';
 import { annotateAriaSnapshotRefs } from '../../lib/aria-annotate.js';
 
 // Synthetic test card only (a public processor test number); never a real card.
@@ -68,14 +68,12 @@ describe('protected page redaction', () => {
     const body = {
       snapshot: `- button "Use card ${TEST_PAN}" [e2]\n- paragraph: Order 12345 total`,
       actionables: [{ ref: 'e2', label: 'Code ABC-777-XYZ', role: 'button' }],
-      screenshot: { data: 'unchanged-base64', mimeType: 'image/png' },
       refsCount: 3,
     };
     const out = scrubDeep(body, ['ABC-777-XYZ']);
     expect(JSON.stringify(out)).not.toContain(TEST_PAN);
     expect(JSON.stringify(out)).not.toContain('ABC-777-XYZ');
     expect(out.snapshot).toContain('Order 12345 total');
-    expect(out.screenshot).toEqual({ data: 'unchanged-base64', mimeType: 'image/png' });
     expect(out.refsCount).toBe(3);
   });
 
@@ -112,9 +110,18 @@ describe('protected page redaction', () => {
     expect(JSON.stringify(redactTableRows({ fields: [TEST_PAN], rows: [[TEST_PAN]] }))).not.toContain(TEST_PAN);
     expect(JSON.stringify(redactStructureValues({ forms: [], tables: [{ rows: [['Nickname: Shadow']] }] }, ['Shadow']))).not.toContain('Shadow');
   });
-  test('a property named screenshot that is not an image payload is still scrubbed', () => {
-    const out = scrubDeep({ data: { screenshot: `card ${TEST_PAN}` } });
+  test('nothing is exempt by shape: a screenshot-shaped object and object keys are scrubbed', () => {
+    const out = scrubDeep({ data: { screenshot: { data: TEST_PAN, mimeType: 'image/png' }, [TEST_PAN]: 1, ['ABC-777-XYZ']: 2 } }, ['ABC-777-XYZ']);
     expect(JSON.stringify(out)).not.toContain(TEST_PAN);
+    expect(JSON.stringify(out)).not.toContain('ABC-777-XYZ');
+  });
+
+  test('scrubbedError keeps name and code for routing but drops the value and page stack', () => {
+    const err = Object.assign(new Error(`bad ${TEST_PAN} and ABC-777-XYZ`), { name: 'TimeoutError', code: 'x' });
+    const safe = scrubbedError(err, ['ABC-777-XYZ']);
+    expect(safe.name).toBe('TimeoutError');
+    expect(safe.code).toBe('x');
+    expect(JSON.stringify({ m: safe.message, s: safe.stack })).not.toMatch(/4111111111111111|ABC-777-XYZ/);
   });
 
   test('a card number coerced to a number is redacted, ordinary numbers are kept', () => {

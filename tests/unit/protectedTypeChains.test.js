@@ -172,6 +172,26 @@ describe('protected type through pinned merchant payment chains (synthetic Camou
       return [...ctx.getImageData(Math.round(x), Math.round(y), 1, 1).data].slice(0, 3);
     }, { data: shot.toString('base64'), x: box.x + box.width / 2, y: box.y + box.height / 2 });
     expect(probe).toEqual([0, 0, 0]);
+
+    // Text that mirrors the field elsewhere in the frame is painted over too.
+    await field.evaluate(v => {
+      const mirror = Object.assign(document.createElement('div'), { id: 'mirror', textContent: `Card ${v}` });
+      Object.assign(mirror.style, { background: 'rgb(0, 255, 0)', padding: '20px', fontSize: '24px' });
+      document.body.append(mirror);
+    }, TEST_PAN);
+    const mbox = await field.locator('#mirror').boundingBox();
+    const mshot = await screenshotPage(uberPage);
+    const mprobe = await uberPage.evaluate(async ({ data, x, y }) => {
+      const img = new Image();
+      img.src = `data:image/png;base64,${data}`;
+      await img.decode();
+      const canvas = Object.assign(document.createElement('canvas'), { width: img.width, height: img.height });
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(img, 0, 0);
+      return [...ctx.getImageData(Math.round(x), Math.round(y), 1, 1).data].slice(0, 3);
+    }, { data: mshot.toString('base64'), x: mbox.x + 4, y: mbox.y + 4 });
+    expect(mprobe).toEqual([0, 0, 0]);
+    expect(await field.locator('[data-camofox-protected-mask]').count()).toBe(0);
   });
 
   test('the write is bound to the checked field: a focus handoff is refused and nothing lands elsewhere', async () => {

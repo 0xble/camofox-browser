@@ -32,7 +32,7 @@ import { MIN_USABLE_POPUP, POPUP_RESIZE_TARGET, shouldResizePopup } from './lib/
 import { windowSnapshot } from './lib/snapshot.js';
 import { chooseRefsAfterRebuild, iframeSnapshotBudgetMs, markRefsIncomplete, retainedRefsStillAttached } from './lib/snapshot-refs.js';
 import { extractPageStructure as extractRawPageStructure, extractTableRows, attachStructureRefs } from './lib/page-structure.js';
-import { isProtectedPage, redactAriaValues, redactStructureValues, redactTableRows, scrubDeep, liveFieldValues, screenshotPage } from './lib/protected-redaction.js';
+import { isProtectedPage, redactAriaValues, redactStructureValues, redactTableRows, scrubDeep, scrubbedError, liveFieldValues, screenshotPage } from './lib/protected-redaction.js';
 import {
   MAX_DOWNLOAD_INLINE_BYTES,
   clearTabDownloads,
@@ -3714,8 +3714,13 @@ async function protectedView(page, body) {
   if (!isProtectedPage(page)) return body;
   // Structure can be captured before a write marks the page (the legacy
   // /snapshot route reads it outside the tab lock), so redact it here too.
-  const view = body && typeof body === 'object' && body.structure ? { ...body, structure: redactStructureValues(body.structure) } : body;
-  return scrubDeep(view, await liveFieldValues(page));
+  if (!body || typeof body !== 'object') return scrubDeep(body, await liveFieldValues(page));
+  // The only exempt field is a screenshot this server captured (already
+  // masked); it is detached before scrubbing and reattached unchanged.
+  const { screenshot, ...rest } = body;
+  if (rest.structure) rest.structure = redactStructureValues(rest.structure);
+  const view = scrubDeep(rest, await liveFieldValues(page));
+  return screenshot === undefined ? view : { ...view, screenshot };
 }
 
 // Cached snapshot text, re-redacted on read when the page is now protected
@@ -6806,7 +6811,7 @@ app.post('/tabs/:tabId/upload', parseUploadBody, async (req, res) => {
  *               mode:
  *                 type: string
  *                 enum: [fill, keyboard, protected]
- *                 description: fill (default; a native select chooses its matching option), keyboard (real key events), or protected for vault-sourced text into one ref. Protected requires merchantOrigin and no selector or submit; the top-level page must be that exact origin and the ref's document must be it or an allowed payment-processor frame reached only through processor frames, or lie on a processor frame chain pinned to that exact merchant. The text is written inside the verified element's own document and only while that element holds focus; a focus handoff is refused. It is refused in traced contexts, never emits an event or logs the text, sanitizes errors, and returns only whether the field now holds the value. After any protected write, snapshot, AX, page-structure and table-row output for that page (including the tab:snapshot event) carries no form-field values, selected options or card-number-shaped digit runs, and screenshots paint over every value-bearing control. Only input and textarea targets accept protected text.
+ *                 description: fill (default; a native select chooses its matching option), keyboard (real key events), or protected for vault-sourced text into one ref. Protected requires merchantOrigin and no selector or submit; the top-level page must be that exact origin and the ref's document must be it or an allowed payment-processor frame reached only through processor frames, or lie on a processor frame chain pinned to that exact merchant. The text is written inside the verified element's own document and only while that element holds focus; a focus handoff is refused. It is refused in traced contexts, never emits an event or logs the text, sanitizes errors, and returns only whether the field now holds the value. After any protected write, snapshot, AX, page-structure and table-row output for that page (including the tab:snapshot event) carries no form-field values, selected options or card-number-shaped digit runs; link, ordinary evaluate results and errors for that page are scrubbed the same way; and screenshots paint over every value-bearing control and any text mirroring a field value or card number. Only input and textarea targets accept protected text.
  *               merchantOrigin:
  *                 type: string
  *                 description: Required for mode=protected. Exact top-level origin the caller verified.
@@ -8501,6 +8506,10 @@ app.post('/tabs/:tabId/evaluate', express.json({ limit: CONFIG.evaluateMaxBodySi
     if (req.body?.secret === true || req.body?.paymentOperation !== undefined || req.body?.frameId !== undefined || req.body?.merchantOrigin !== undefined || req.body?.frameOrigin !== undefined) {
       return res.status(409).json({ error: 'Protected evaluation refused or failed; rediscover before retrying.', code: 'payment_frame_binding' });
     }
+    // A page exception can quote a protected field; scrub it before it reaches
+    // the log, the tab:error event or the response.
+    const evalPage = sessions.get(normalizeUserId(req.body?.userId)) && findTab(sessions.get(normalizeUserId(req.body?.userId)), req.params.tabId)?.tabState?.page;
+    if (isProtectedPage(evalPage)) err = scrubbedError(err, await liveFieldValues(evalPage).catch(() => []));
     log('error', 'evaluate failed', { reqId: req.reqId, tabId: req.params.tabId, error: err.message });
     // A timeout keeps the tab but holds its lock until the
     // script settles: operation_timeout, then tab_busy for queued work (CAMOFOX-006).
