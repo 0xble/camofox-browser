@@ -26,8 +26,6 @@ const POPUPS = {
   // stalls the switch on every host. A synchronous request tells the test the
   // loop is about to run, so the click never races a fast host finishing first.
   busy: `<script>setTimeout(() => { const ping = new XMLHttpRequest(); ping.open('GET', '/loop-started', false); ping.send(); const end = Date.now() + ${BUSY_MS}; while (Date.now() < end); }, 200);</script>`,
-  // Slack's ssb/redirect page: hand the URL to the desktop app.
-  launch: '<script>setTimeout(() => { location.href = "slack://open"; }, 200);</script>',
 };
 let site;
 let url;
@@ -83,39 +81,62 @@ async function popupClose({ popupPage, hardened = false, settleFirst = false }) 
     await opener.goto(url);
     // A cross-site popup gets its own content process, as OAuth popups do.
     const launchUrl = `http://localhost:${site.address().port}/${popupPage}`;
-    const busyStarted = new Promise((resolve, reject) => {
+    const busyStarted = popupPage === 'busy' && new Promise((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error('busy popup never started its loop')), 10000);
       loopStarted = () => { clearTimeout(timer); resolve(); };
     });
-    busyStarted.catch(() => {});
+    if (busyStarted) busyStarted.catch(() => {});
     const [popup] = await Promise.all([
       context.waitForEvent('page'),
       opener.evaluate(target => { window.open(target, '_blank'); }, launchUrl),
     ]);
-    await popup.waitForLoadState('domcontentloaded').catch(() => {});
-    if (popupPage === 'busy') await busyStarted;
-    // A click makes Juggler select the popup and wait for that tab switch.
-    // Closing the popup before the switch finishes is what the server's
-    // native-timeout recovery used to do.
-    const pending = popup.mouse.click(20, 20).catch(() => {});
-    if (settleFirst) await pending;
-    else await new Promise(resolve => setTimeout(resolve, 1500));
-    await popup.close({ runBeforeUnload: false });
-    await pending;
+    if (hardened) {
+      // Slack's redirect must run before activation. A fixed delay could let
+      // the click finish before the redirect or close the tab mid-click,
+      // accidentally exercising the abandoned slot from the busy case.
+      expect(options.firefoxUserPrefs['network.protocol-handler.external-default']).toBe(false);
+      const launch = async () => {
+        await popup.waitForURL(launchUrl, { waitUntil: 'domcontentloaded' });
+        await popup.evaluate(() => {
+          window.clicked = new Promise(resolve => addEventListener('click', event => {
+            if (event.isTrusted) resolve(true);
+          }));
+          location.href = 'slack://open';
+        });
+        await popup.mouse.click(20, 20);
+        expect(await popup.evaluate(() => window.clicked)).toBe(true);
+      };
+      expect(await bounded(launch())).toBe('ok');
+      await popup.close({ runBeforeUnload: false });
+    } else {
+      await popup.waitForLoadState('domcontentloaded').catch(() => {});
+      await busyStarted;
+      // Only the busy fixture deliberately interrupts an activation.
+      const pending = popup.mouse.click(20, 20).catch(() => {});
+      if (settleFirst) await pending;
+      else await new Promise(resolve => setTimeout(resolve, 1500));
+      await popup.close({ runBeforeUnload: false });
+      await pending;
+    }
     const sibling = await context.newPage();
     await sibling.goto(url);
     const keyboard = await bounded(sibling.locator('#i').press('a'));
     const interrupted = popupPage === 'busy' && !settleFirst;
+    let phase = 'install mousemove listener';
     const move = async () => {
       // An expired command must not count as a delivered move.
       await sibling.evaluate(() => {
-        window.moved = new Promise(resolve => addEventListener('mousemove', () => resolve(true), { once: true }));
+        window.moved = new Promise(resolve => addEventListener('mousemove', event => {
+          if (event.isTrusted && event.clientX === 40 && event.clientY === 40) resolve(true);
+        }));
       });
+      phase = 'mouse.move command';
       await sibling.mouse.move(40, 40);
-      await sibling.evaluate(() => window.moved);
+      phase = 'DOM mousemove';
+      expect(await sibling.evaluate(() => window.moved)).toBe(true);
     };
     const mouse = await bounded(move(), interrupted ? ACTIVATION_SLOT_MS + BOUND_MS : BOUND_MS);
-    return { keyboard, mouse };
+    return { keyboard, mouse: mouse === 'ok' ? mouse : `${phase}: ${mouse}` };
   } finally {
     await Promise.race([browser.close(), new Promise(resolve => setTimeout(resolve, 5000))]);
   }
