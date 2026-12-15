@@ -129,6 +129,9 @@ describe('protected page redaction', () => {
     expect(out.data.card).toBe(REDACTED_VALUE);
     expect(out.data.total).toBe(12345);
     expect(out.refsCount).toBe(3);
+    // A leading-zero code read back as a number still matches its field value.
+    expect(scrubDeep({ cvc: 42, other: 7 }, ['042']).cvc).toBe(REDACTED_VALUE);
+    expect(scrubDeep({ cvc: 42, other: 7 }, ['042']).other).toBe(7);
   });
 
   test('listbox option selection is removed (native multi-select and sized select)', () => {
