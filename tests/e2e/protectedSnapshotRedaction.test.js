@@ -58,6 +58,10 @@ describe('snapshots after protected entry never return the written value', () =>
       const evaluate = expression => client.request('POST', `/tabs/${tabId}/evaluate`, { userId: client.userId, expression });
       const read = await evaluate(`(() => { const v = document.getElementById('pan').value; return { v, [v]: 1, screenshot: { data: v, mimeType: 'image/png' } }; })()`);
       expect(JSON.stringify(read)).not.toContain(TEST_PAN);
+      // Read, then clear the field in the same script: the value was collected before the evaluation.
+      const cleared = await evaluate(`(() => { const el = document.getElementById('pan'); const v = el.value; el.value = ''; return v; })()`);
+      expect(JSON.stringify(cleared)).not.toContain(TEST_PAN);
+      await evaluate(`(() => { document.getElementById('pan').value = ${JSON.stringify(TEST_PAN)}; return true; })()`);
       const url = await evaluate(`new URL('https://example.com/?c=' + document.getElementById('pan').value)`);
       expect(JSON.stringify(url)).not.toContain(TEST_PAN);
       const thrown = await evaluate(`(() => { throw new Error('bad ' + document.getElementById('pan').value); })()`).then(() => null, err => err);
