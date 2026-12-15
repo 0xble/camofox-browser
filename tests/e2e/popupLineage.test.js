@@ -25,6 +25,9 @@ test('real server preserves popup IDs, opener descent, and independent siblings 
   try {
     const opener = await client.createTab(`${testSiteUrl}/popup-source`);
     const sibling = await client.createTab(`${testSiteUrl}/pageB`);
+    // Keep the unrelated sibling newest, but finish switching back to the
+    // opener before sending the native click that creates its child.
+    await client.request('POST', `/tabs/${opener.tabId}/activate`, { userId: client.userId });
     await client.getSnapshot(opener.tabId);
     await client.click(opener.tabId, { selector: '#openBtn' });
     const child = await waitForChild(client, opener.tabId);

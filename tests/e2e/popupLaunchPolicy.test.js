@@ -33,54 +33,62 @@ afterAll(async () => {
   if (root) await fs.rm(root, { recursive: true, force: true });
 });
 
-test.each(['ephemeral', 'persistent identity'])(
-  '%s launch preserves synthetic links and trusted OAuth popups',
-  async kind => {
+// Browser startup and shutdown can dominate cold hosted runs. Keep them
+// separately bounded so neither consumes the popup interaction deadline.
+describe.each(['ephemeral', 'persistent identity'])('%s launch', kind => {
+  let browser;
+  let context;
+  let page;
+
+  beforeAll(async () => {
     const events = createPluginEvents();
     registerHardening({}, { events, log: () => {} });
-    let browser;
-    let context;
+    if (kind === 'persistent identity') {
+      context = await launchSharedIdentityContext(path.join(root, 'identity'), {
+        launchOptions, firefox, os,
+        getHostOS: () => os.platform() === 'darwin' ? 'macos' : os.platform() === 'win32' ? 'windows' : 'linux',
+        config: { disableDefaultAddons: true }, events,
+      });
+    } else {
+      const options = await launchOptions({ headless: true, humanize: false, geoip: false, exclude_addons: ['UBO'] });
+      await events.emitAsync('browser:launching', { options });
+      browser = await firefox.launch(options);
+      context = await browser.newContext();
+    }
+    page = await context.newPage();
+    await page.goto(url);
+  }, 30000);
+
+  afterAll(async () => {
     try {
-      if (kind === 'persistent identity') {
-        context = await launchSharedIdentityContext(path.join(root, 'identity'), {
-          launchOptions, firefox, os,
-          getHostOS: () => os.platform() === 'darwin' ? 'macos' : os.platform() === 'win32' ? 'windows' : 'linux',
-          config: { disableDefaultAddons: true }, events,
-        });
-      } else {
-        const options = await launchOptions({ headless: true, humanize: false, geoip: false, exclude_addons: ['UBO'] });
-        await events.emitAsync('browser:launching', { options });
-        browser = await firefox.launch(options);
-        context = await browser.newContext();
-      }
-      const page = await context.newPage();
-      await page.goto(url);
-      for (const trigger of ['synthetic link', 'trusted OAuth button']) {
-        const seenPages = [];
-        const onPage = popup => seenPages.push(popup);
-        context.on('page', onPage);
-        try {
-          const [reportedPage, popup] = await Promise.all([
-            context.waitForEvent('page', { timeout: 5000 }),
-            page.waitForEvent('popup', { timeout: 5000 }),
-            trigger === 'synthetic link'
-              ? page.evaluate(() => document.querySelector('#blankLink').click())
-              : page.locator('#oauth').click({ timeout: 8000 }),
-          ]);
-          await popup.waitForLoadState();
-          expect(reportedPage).toBe(popup);
-          expect(seenPages).toEqual([popup]);
-          expect(popup.url()).toBe(`${url}/target`);
-          expect(await popup.title()).toBe('Popup Target');
-          await popup.close();
-        } finally {
-          context.off('page', onPage);
-        }
-      }
-    } finally {
       await context?.close();
+    } finally {
       await browser?.close();
     }
-  },
-  30000,
-);
+  }, 30000);
+
+  test('preserves synthetic links and trusted OAuth popups', async () => {
+    for (const trigger of ['synthetic link', 'trusted OAuth button']) {
+      const seenPages = [];
+      const onPage = popup => seenPages.push(popup);
+      context.on('page', onPage);
+      try {
+        const [reportedPage, popup] = await Promise.all([
+          context.waitForEvent('page', { timeout: 5000 }),
+          page.waitForEvent('popup', { timeout: 5000 }),
+          trigger === 'synthetic link'
+            ? page.evaluate(() => document.querySelector('#blankLink').click())
+            : page.locator('#oauth').click({ timeout: 8000 }),
+        ]);
+        await popup.waitForLoadState();
+        expect(reportedPage).toBe(popup);
+        expect(seenPages).toEqual([popup]);
+        expect(popup.url()).toBe(`${url}/target`);
+        expect(await popup.title()).toBe('Popup Target');
+        await popup.close();
+      } finally {
+        context.off('page', onPage);
+      }
+    }
+  }, 30000);
+});
