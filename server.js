@@ -8665,7 +8665,7 @@ app.post('/tabs/:tabId/extract', express.json({ limit: '256kb' }), async (req, r
     try {
       const data = extractDeterministic({ schema, refs: tabState.refs });
       log('info', 'extract', { reqId: req.reqId, tabId: req.params.tabId, userId, keys: Object.keys(data) });
-      res.json(isProtectedPage(tabState.page) ? { ok: true, data: scrubDeep(data, await liveFieldValues(tabState.page), { pageNumbers: true }) } : { ok: true, data });
+      res.json(isProtectedPage(tabState.page) ? { ok: true, data: scrubDeep(data, await liveFieldValues(tabState.page), { pageContent: true }) } : { ok: true, data });
     } catch (extractErr) {
       log('warn', 'extract failed', { reqId: req.reqId, error: extractErr.message });
       res.status(422).json(await protectedView(tabState.page, { ok: false, error: extractErr.message, snapshot: (await cachedSnapshotText(tabState.page, tabState.lastSnapshot)) || null }));

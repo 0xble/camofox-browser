@@ -116,17 +116,23 @@ describe('protected page redaction', () => {
     expect(JSON.stringify(out)).not.toContain('ABC-777-XYZ');
   });
 
-  test('protectedPageError never carries page text and keeps routing intact', () => {
+  test('protectedPageError never carries page text and keeps the original classification', () => {
     const page = Object.assign(new Error(`bad ${TEST_PAN} and ABC-777-XYZ`), { name: 'TypeError' });
     const safe = protectedPageError(page);
     expect(safe.name).toBe('TypeError');
     expect(JSON.stringify({ m: safe.message, s: safe.stack })).not.toMatch(/4111|ABC-777-XYZ|bad /);
-    // Server-coded errors pass through unchanged, so status, code and recovery stay as on master.
-    const timeout = Object.assign(new Error('Operation timed out'), { code: 'operation_timeout', statusCode: 503, retryable: true });
-    expect(protectedPageError(timeout)).toBe(timeout);
-    // Page-originated class messages are replaced by a fixed message of the same class.
-    expect(protectedPageError(new Error(`page.evaluate: Timeout 30000ms exceeded ${TEST_PAN}`)).message).toMatch(/timed out after/);
-    expect(protectedPageError(new Error(`Target page, context or browser has been closed ${TEST_PAN}`)).message).toBe('Target page, context or browser has been closed');
+    const cases = [
+      [Object.assign(new Error('Tab is busy'), { code: 'tab_busy', statusCode: 503, retryable: true, recovery: 'retry' }), { code: 'tab_busy', statusCode: 503, recovery: 'retry' }],
+      [new Error(`SyntaxError: unexpected token: '}' near ${TEST_PAN}`), { code: 'invalid_expression', statusCode: 400 }],
+      [new Error(`User concurrency limit reached ${TEST_PAN}`), { code: 'concurrency_timeout', statusCode: 503, recovery: 'retry' }],
+      [new Error(`page.evaluate: Timeout 30000ms exceeded ${TEST_PAN}`), { code: 'operation_timeout', statusCode: 503, recovery: 'retry' }],
+      [new Error(`Target page, context or browser has been closed ${TEST_PAN}`), { code: 'session_expired', statusCode: 503 }],
+    ];
+    for (const [err, want] of cases) {
+      const out = protectedPageError(err);
+      expect(out).toMatchObject(want);
+      expect(out.message).not.toContain(TEST_PAN);
+    }
   });
 
   test('a card number coerced to a number is redacted, ordinary numbers are kept', () => {
@@ -135,8 +141,8 @@ describe('protected page redaction', () => {
     expect(out.data.total).toBe(12345);
     expect(out.refsCount).toBe(3);
     // A leading-zero code read back as a number still matches its field value.
-    expect(scrubDeep({ cvc: 42, other: 7 }, ['042'], { pageNumbers: true }).cvc).toBe(REDACTED_VALUE);
-    expect(scrubDeep({ cvc: 42, other: 7 }, ['042'], { pageNumbers: true }).other).toBe(7);
+    expect(scrubDeep({ cvc: 42, other: 7 }, ['042'], { pageContent: true }).cvc).toBe(REDACTED_VALUE);
+    expect(scrubDeep({ cvc: 42, other: 7 }, ['042'], { pageContent: true }).other).toBe(7);
   });
 
   test('a short live value is removed from page text but never from refs or server counters', () => {
@@ -147,6 +153,9 @@ describe('protected page redaction', () => {
     // Inside other page text the value is still removed.
     expect(out.snapshot).toContain(`Order ${REDACTED_VALUE}45`);
     expect(scrubDeep('tok_ABC-777-XYZ_v2 and x9ABC-777-XYZ', ['ABC-777-XYZ'])).not.toContain('ABC-777-XYZ');
+    // Raw page results get no ref exemption: a value inside ref-shaped page text is removed.
+    expect(scrubDeep({ v: 'e1234' }, ['1234'], { pageContent: true }).v).toBe(`e${REDACTED_VALUE}`);
+    expect(scrubDeep({ v: 'e1234' }, ['1234']).v).toBe('e1234');
     expect(out.refsCount).toBe(123);
     expect(out.nextOffset).toBe(42);
   });
