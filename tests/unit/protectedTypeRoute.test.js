@@ -26,8 +26,8 @@ describe('POST /tabs/:tabId/type mode=protected', () => {
       tabNotFoundResponse: res => res.status(404).json({ error: 'Tab not found' }),
       selectorValidationError: () => null, invalidSelectorError: e => new Error(e),
       withTabLock: (_id, work) => work(),
-      refToLocator: (_page, ref, _refs, options) => { calls.push(['locator', ref, options]); return ref === 'e1' ? { ref } : null; },
-      refreshTabRefs: async () => new Map([['e1', {}]]),
+      refToLocator: (_page, ref, refs, options) => { calls.push(['locator', ref, options]); return ref === 'e1' || refs.has(ref) ? { ref } : null; },
+      refreshTabRefs: async () => { calls.push(['refresh']); return new Map([['e1', {}], ['e2', {}]]); },
       protectedType: async (...args) => { calls.push(['protected', args[2], args[3]]); return behaviour(); },
       isNativeSelect: async () => false, selectOption: async () => {}, fillLocator: async () => { calls.push(['fill']); },
       pluginEvents: { emit: (...args) => events.push(args) }, typeEventPayload: p => p,
@@ -67,6 +67,19 @@ describe('POST /tabs/:tabId/type mode=protected', () => {
     expect(JSON.stringify(reply)).not.toContain(SYNTHETIC);
     expect(JSON.stringify(logs)).not.toContain(SYNTHETIC);
     expect(events).toEqual([]);
+  });
+
+  test('a stale protected ref is refused, never rebuilt and rebound to whatever now holds that ID', async () => {
+    const reply = await type({ ref: 'e2' });
+    expect(reply.status).toBe(409);
+    expect(reply.body.code).toBe('stale_refs');
+    expect(calls.map(call => call[0])).toEqual(['locator']);
+    expect(JSON.stringify(reply)).not.toContain(SYNTHETIC);
+  });
+
+  test('an ordinary fill still rebuilds refs once before giving up', async () => {
+    await type({ mode: 'fill', ref: 'e2', merchantOrigin: undefined });
+    expect(calls.map(call => call[0])).toEqual(['locator', 'refresh', 'locator', 'fill']);
   });
 
   test.each([
