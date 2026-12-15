@@ -262,6 +262,46 @@ describe('shared identity persistent launch identity', () => {
     expect(await fs.readdir(path.dirname(paired))).toEqual(['browser']);
   });
 
+  test('a flat override retargeted onto the paired engine during the checks links only the checked engine', async () => {
+    const bundle = path.join(profile, 'bundle');
+    await fs.mkdir(path.join(bundle, 'fontconfig'), { recursive: true });
+    await fs.writeFile(path.join(bundle, 'properties.json'), '{}');
+    await fs.writeFile(path.join(bundle, 'version.json'), '{"version":"159.0","release":"beta.43"}');
+    const engine = path.join(profile, 'a', 'camoufox-bin');
+    await fs.mkdir(path.dirname(engine), { recursive: true });
+    await fs.writeFile(engine, '', { mode: 0o755 });
+    const paired = path.join(profile, 'paired');
+    await fs.writeFile(paired, '', { mode: 0o755 });
+    const configured = path.join(bundle, 'camoufox-bin');
+    symlinkSync(engine, configured);
+    class RetargetingMap extends Map {
+      values() {
+        rmSync(configured);
+        symlinkSync(paired, configured);
+        return super.values();
+      }
+    }
+    const cacheDir = path.join(profile, 'cache');
+    const config = {
+      camoufoxExecutablePath: configured, camoufoxCacheDir: cacheDir,
+      sharedIdentityExecutables: new RetargetingMap([['id1', paired]]),
+    };
+    const result = await prepareEphemeralBrowser(config).catch(error => error);
+    const realPaired = await fs.realpath(paired);
+    const links = [];
+    const walk = async dir => {
+      for (const entry of await fs.readdir(dir, { withFileTypes: true }).catch(() => [])) {
+        const file = path.join(dir, entry.name);
+        if (entry.isSymbolicLink()) links.push(file);
+        else if (entry.isDirectory()) await walk(file);
+      }
+    };
+    await walk(cacheDir);
+    if (!(result instanceof Error)) await walk(path.dirname(result.launchPath));
+    for (const link of links) expect(await fs.realpath(link)).not.toBe(realPaired);
+    if (!(result instanceof Error)) expect(await fs.realpath(result.launchPath)).toBe(await fs.realpath(engine));
+  });
+
   test('a retargeted symlink onto the paired app is rejected even with a cached preparation', async () => {
     const bundle = path.join(profile, 'bundle');
     await fs.mkdir(path.join(bundle, 'fontconfig'), { recursive: true });
