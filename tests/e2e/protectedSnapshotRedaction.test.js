@@ -58,6 +58,8 @@ describe('snapshots after protected entry never return the written value', () =>
       const evaluate = expression => client.request('POST', `/tabs/${tabId}/evaluate`, { userId: client.userId, expression });
       const read = await evaluate(`(() => { const v = document.getElementById('pan').value; return { v, [v]: 1, screenshot: { data: v, mimeType: 'image/png' } }; })()`);
       expect(JSON.stringify(read)).not.toContain(TEST_PAN);
+      const url = await evaluate(`new URL('https://example.com/?c=' + document.getElementById('pan').value)`);
+      expect(JSON.stringify(url)).not.toContain(TEST_PAN);
       const thrown = await evaluate(`(() => { throw new Error('bad ' + document.getElementById('pan').value); })()`).then(() => null, err => err);
       expect(thrown?.status).toBeGreaterThanOrEqual(400);
       expect(JSON.stringify(thrown?.data ?? {})).not.toContain(TEST_PAN);
