@@ -59,7 +59,40 @@ describe('shared identity persistent launch identity', () => {
       CAMOFOX_SHARED_IDENTITY_MAP: '{"home":"work","work":"id2"}',
       CAMOFOX_SHARED_IDENTITY_EXECUTABLES: '{"work":"/signed/browser"}',
     });
-    try { expect(() => loadConfig()).toThrow('mapping'); } finally { env.restore(); }
+    try { expect(() => loadConfig()).toThrow('alias'); } finally { env.restore(); }
+  });
+
+  test('rejects chained aliases even without executable routing', () => {
+    const env = jest.replaceProperty(process, 'env', { CAMOFOX_SHARED_IDENTITY_MAP: '{"home":"work","work":"id2"}' });
+    try { expect(() => loadConfig()).toThrow('alias'); } finally { env.restore(); }
+    const ok = jest.replaceProperty(process, 'env', { CAMOFOX_SHARED_IDENTITY_MAP: '{"home":"id1","id1":"id1","work":"id2"}' });
+    try { expect(loadConfig().sharedIdentityAliases).toEqual({ home: 'id1', id1: 'id1', work: 'id2' }); } finally { ok.restore(); }
+  });
+
+  test('mapped mode prepares an external bundle from its configured symlink and keeps the shim', async () => {
+    const bundle = path.join(profile, 'bundle');
+    const real = path.join(profile, 'real', 'camoufox-bin');
+    await fs.mkdir(path.dirname(real), { recursive: true });
+    await fs.mkdir(path.join(bundle, 'fontconfig'), { recursive: true });
+    await fs.writeFile(real, '', { mode: 0o755 });
+    await fs.writeFile(path.join(bundle, 'properties.json'), '{}');
+    await fs.writeFile(path.join(bundle, 'version.json'), '{"version":"159.0","release":"beta.43"}');
+    const configured = path.join(bundle, 'camoufox-bin');
+    await fs.symlink(real, configured);
+    const paired = path.join(profile, 'paired');
+    await fs.writeFile(paired, '');
+    const config = {
+      camoufoxExecutablePath: configured, camoufoxCacheDir: path.join(profile, 'cache'),
+      sharedIdentityExecutables: new Map([['id1', paired]]),
+    };
+    const first = await prepareEphemeralBrowser(config);
+    expect(first.selected).toBe(await fs.realpath(real));
+    expect(first.external.resourceDir).toBe(bundle);
+    expect(first.launchPath).toBe(first.external.executablePath);
+    const again = await prepareEphemeralBrowser(config, first.external);
+    expect(again.external).toBe(first.external);
+    const unmapped = await prepareEphemeralBrowser({ ...config, sharedIdentityExecutables: new Map() }, first.external);
+    expect(unmapped).toEqual({ selected: undefined, launchPath: undefined, external: first.external });
   });
 
   test('mapped symlinks launch the real bundle executable', async () => {
@@ -112,6 +145,19 @@ describe('shared identity persistent launch identity', () => {
       if (enabled) await fs.writeFile(path.join(profile, 'version.json'), '{"version":"159.0","release":"beta.47"}');
       const { fingerprint } = await launch({ config, userId: 'id1', warmup: true, headed: true });
       expect(fingerprint.map(o => o.humanize)).toEqual([enabled, enabled]);
+    }
+  });
+
+  test('native humanization reads metadata beside a Camoucat app', async () => {
+    const bin = path.join(profile, 'Camoucat.app', 'Contents', 'MacOS');
+    const paired = path.join(bin, 'camoucat');
+    await fs.mkdir(bin, { recursive: true });
+    await fs.writeFile(paired, '');
+    const config = { sharedIdentityExecutables: new Map([['id1', paired]]) };
+    for (const enabled of [false, true]) {
+      if (enabled) await fs.writeFile(path.join(profile, 'version.json'), '{"version":"159.0","release":"beta.47"}');
+      const { fingerprint } = await launch({ config, userId: 'id1' });
+      expect(fingerprint.map(o => o.humanize)).toEqual([enabled]);
     }
   });
 

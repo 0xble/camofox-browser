@@ -1735,7 +1735,7 @@ async function launchBrowserInstance() {
   let lastError = null;
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-    const { selected, external: externalCamoufox } = await prepareEphemeralBrowser(CONFIG, externalCamoufoxLaunch);
+    const { selected, launchPath: selectedLaunchPath, external: externalCamoufox } = await prepareEphemeralBrowser(CONFIG, externalCamoufoxLaunch);
     if (externalCamoufox && externalCamoufox !== externalCamoufoxLaunch) {
       externalCamoufoxLaunch = externalCamoufox;
       log('info', 'using external camoufox executable', {
@@ -1809,7 +1809,7 @@ async function launchBrowserInstance() {
       options.handleSIGTERM = false;
       options.handleSIGINT = false;
       options.handleSIGHUP = false;
-      await applyBrowserLaunchHooks(options, pluginEvents, selected);
+      await applyBrowserLaunchHooks(options, pluginEvents, selectedLaunchPath);
 
       candidateBrowser = await firefox.launch(options);
 
