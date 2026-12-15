@@ -13,7 +13,7 @@ describe('timed-out tab operations', () => {
   let serverUrl;
   let testSiteUrl;
   let stateDir;
-  let gateServer, gateUrl, gateResponse;
+  let gateServer, gateUrl, gateResponse, gateArrived, markGateArrived;
 
   beforeAll(async () => {
     stateDir = mkdtempSync(join(tmpdir(), 'camofox-timeout-'));
@@ -48,7 +48,7 @@ describe('timed-out tab operations', () => {
     await startTestSite();
     testSiteUrl = getTestSiteUrl();
     gateServer = createServer((req, res) => {
-      if (req.url === '/hold') gateResponse = res;
+      if (req.url === '/hold') { gateResponse = res; markGateArrived?.(); }
       else res.end('<html><body>Timeout settling fixture</body></html>');
     });
     await new Promise(resolve => gateServer.listen(0, '127.0.0.1', resolve));
@@ -179,7 +179,9 @@ describe('timed-out tab operations', () => {
     const client = createClient(serverUrl);
     client.userId = 'timeout-probe';
     const { tabId } = await client.createTab(gateUrl);
+    gateArrived = new Promise(resolve => { markGateArrived = resolve; });
     try {
+      const fetchStart = Date.now();
       await expect(client.evaluate(tabId,
         'fetch("/hold").then(() => { window.actionOrder = ["old"]; })',
       )).rejects.toMatchObject({ status: 503, data: expect.objectContaining({ code: 'operation_timeout' }) });
@@ -197,7 +199,11 @@ describe('timed-out tab operations', () => {
           status: 503, data: expect.objectContaining({ code: 'tab_busy', recovery: 'retry' }),
         });
       }
-      expect(gateResponse).toBeDefined();
+      // The page's request can reach the gate after the 5s handler budget on a
+      // cold Linux identity launch. Order is asserted only once it is in flight.
+      const arrived = await Promise.race([gateArrived.then(() => true), wait(15000).then(() => false)]);
+      console.log('delayed mutation gate request', { arrived, ms: Date.now() - fetchStart });
+      expect(arrived).toBe(true);
       gateResponse.end('settled');
       // Poll only this operation's settling state, without replaying a mutation.
       const deadline = Date.now() + 5000;
@@ -235,7 +241,7 @@ describe('timed-out tab operations', () => {
     } finally {
       await client.cleanup();
     }
-  }, 30000);
+  }, 45000);
 
   test('refuses queued evaluate work after an evaluate timeout until the old work settles', async () => {
     const client = createClient(serverUrl);
