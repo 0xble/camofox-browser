@@ -4,7 +4,7 @@ import { Camoufox } from 'camoufox-js';
 import { createProtectedType } from '../../lib/protected-type.js';
 import { MERCHANT_PAYMENT_CHAINS, PAYMENT_FRAME_ORIGINS } from '../../lib/payment-frames.js';
 import { trackContextTracing } from '../../lib/context-tracing.js';
-import { isProtectedPage, redactAriaValues } from '../../lib/protected-redaction.js';
+import { isProtectedPage, redactAriaValues, screenshotPage } from '../../lib/protected-redaction.js';
 
 const listen = server => new Promise(resolve => server.listen(0, '127.0.0.1', () => resolve(`http://127.0.0.1:${server.address().port}`)));
 const close = server => new Promise(resolve => server.close(resolve));
@@ -152,6 +152,21 @@ describe('protected type through pinned merchant payment chains (synthetic Camou
     await protectedType(uberPage, field.locator('#pan'), TEST_PAN, { merchantOrigin: o.uber });
     expect(isProtectedPage(uberPage)).toBe(true);
     expect(redactAriaValues(await field.locator('body').ariaSnapshot())).not.toContain(TEST_PAN);
+
+    // The nested hosted field is painted over in screenshots of the protected page.
+    const box = await field.locator('#pan').boundingBox();
+    await field.locator('#pan').evaluate(el => { el.style.background = 'rgb(255, 0, 0)'; });
+    const shot = await screenshotPage(uberPage);
+    const probe = await uberPage.evaluate(async ({ data, x, y }) => {
+      const img = new Image();
+      img.src = `data:image/png;base64,${data}`;
+      await img.decode();
+      const canvas = Object.assign(document.createElement('canvas'), { width: img.width, height: img.height });
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(img, 0, 0);
+      return [...ctx.getImageData(Math.round(x), Math.round(y), 1, 1).data].slice(0, 3);
+    }, { data: shot.toString('base64'), x: box.x + box.width / 2, y: box.y + box.height / 2 });
+    expect(probe).toEqual([0, 0, 0]);
   });
 
   test('the write is bound to the checked field: a focus handoff is refused and nothing lands elsewhere', async () => {

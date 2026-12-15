@@ -1,5 +1,6 @@
 import { describe, test, expect } from '@jest/globals';
-import { markProtectedPage, isProtectedPage, redactAriaValues, redactStructureValues, REDACTED_VALUE } from '../../lib/protected-redaction.js';
+import { markProtectedPage, isProtectedPage, redactAriaValues, redactStructureValues, redactTableRows, REDACTED_VALUE } from '../../lib/protected-redaction.js';
+import { annotateAriaSnapshotRefs } from '../../lib/aria-annotate.js';
 
 // Synthetic test card only (a public processor test number); never a real card.
 const TEST_PAN = '4111111111111111';
@@ -34,7 +35,7 @@ describe('protected page redaction', () => {
     expect(out).toContain('- text: Card number');
   });
 
-  test('nested content under a field is dropped, select options keep labels without selection', () => {
+  test('nested values under a field are redacted in place, options lose selection', () => {
     const yaml = [
       '- textbox "Note":',
       `  - text: ${TEST_PAN}`,
@@ -42,14 +43,39 @@ describe('protected page redaction', () => {
       '- combobox "Month":',
       '  - option "01"',
       '  - option "03" [selected]',
+      '- slider "Amount": "42"',
       '- heading "After" [level=2]',
     ].join('\n');
     const out = redactAriaValues(yaml);
+    expect(out.split('\n')).toHaveLength(yaml.split('\n').length);
     expect(out).not.toContain(TEST_PAN);
     expect(out).not.toContain('more');
+    expect(out).not.toContain('42');
     expect(out).not.toContain('[selected]');
     expect(out).toContain('  - option "03"');
     expect(out).toContain('- heading "After" [level=2]');
+  });
+
+  test('a whole-key single-quoted line (name with ": ") is still redacted', () => {
+    const line = `- 'textbox "Card number: required" [e7]': "${TEST_PAN}"`;
+    const out = redactAriaValues(line);
+    expect(out).toBe(`- 'textbox "Card number: required" [e7]': "${REDACTED_VALUE}"`);
+    expect(redactAriaValues(`- 'textbox "It''s: the card"': 4242 4242 4242 4242`)).not.toContain('4242');
+  });
+
+  test('card-number-shaped runs are scrubbed from any line, names of controls stay intact', () => {
+    const out = redactAriaValues([`- text: Card ${TEST_PAN} saved`, '- paragraph: Order 12345 total', '- button "Pay $12.00"'].join('\n'));
+    expect(out).not.toContain(TEST_PAN);
+    expect(out).toContain('Order 12345 total');
+    expect(out).toContain('- button "Pay $12.00"');
+  });
+
+  test('redaction keeps refs on the same controls when nested duplicates exist', () => {
+    const raw = ['- textbox "Editor":', '  - button "Bold"', '- button "Bold"', `- textbox "Card" : ${TEST_PAN}`].join('\n');
+    const refs = new Map([['e1', { role: 'textbox', name: 'Editor', nth: 0 }], ['e2', { role: 'button', name: 'Bold', nth: 0 }], ['e3', { role: 'button', name: 'Bold', nth: 1 }]]);
+    const annotatedRaw = annotateAriaSnapshotRefs(raw, refs).split('\n');
+    const annotatedRedacted = annotateAriaSnapshotRefs(redactAriaValues(raw), refs).split('\n');
+    for (let i = 0; i < 3; i++) expect(annotatedRedacted[i].match(/\[e\d\]/)?.[0]).toBe(annotatedRaw[i].match(/\[e\d\]/)?.[0]);
   });
 
   test('a quoted name containing a colon or escaped quote does not hide the value', () => {
@@ -57,20 +83,23 @@ describe('protected page redaction', () => {
     expect(out).not.toContain(TEST_PAN);
   });
 
-  test('structure field values and selected options are removed', () => {
+  test('structure field values, selection and table card numbers are removed', () => {
     const structure = {
       forms: [{ fields: [
         { label: 'Name on card', value: 'Synthetic Name' },
         { label: 'Month', tag: 'select', value: '03', options: [{ label: '03', value: '03', selected: true }] },
         { label: 'Card', type: 'text' },
       ] }],
-      tables: [],
+      tables: [{ rows: [[`Card ${TEST_PAN}`, 'Order 12345']] }],
     };
     const out = redactStructureValues(structure);
     expect(JSON.stringify(out)).not.toContain('Synthetic Name');
     expect(JSON.stringify(out)).not.toContain('"selected"');
+    expect(JSON.stringify(out)).not.toContain(TEST_PAN);
+    expect(out.tables[0].rows[0][1]).toBe('Order 12345');
     expect(out.forms[0].fields.every(field => field.valueRedacted === true)).toBe(true);
     expect(out.forms[0].fields[1].options).toEqual([{ label: '03', value: '03' }]);
     expect(redactStructureValues(null)).toBeNull();
+    expect(JSON.stringify(redactTableRows({ rows: [[TEST_PAN]] }))).not.toContain(TEST_PAN);
   });
 });

@@ -32,7 +32,7 @@ import { MIN_USABLE_POPUP, POPUP_RESIZE_TARGET, shouldResizePopup } from './lib/
 import { windowSnapshot } from './lib/snapshot.js';
 import { chooseRefsAfterRebuild, iframeSnapshotBudgetMs, markRefsIncomplete, retainedRefsStillAttached } from './lib/snapshot-refs.js';
 import { extractPageStructure as extractRawPageStructure, extractTableRows, attachStructureRefs } from './lib/page-structure.js';
-import { isProtectedPage, redactAriaValues, redactStructureValues } from './lib/protected-redaction.js';
+import { isProtectedPage, redactAriaValues, redactStructureValues, redactTableRows, screenshotPage } from './lib/protected-redaction.js';
 import {
   MAX_DOWNLOAD_INLINE_BYTES,
   clearTabDownloads,
@@ -3698,6 +3698,12 @@ async function getAriaSnapshot(page) {
   return isProtectedPage(page) ? redactAriaValues(yaml) : yaml;
 }
 
+// A Google SERP snapshot is built from the DOM, not the AX tree.
+async function extractSerpSnapshot(page) {
+  const serp = await extractGoogleSerp(page);
+  return isProtectedPage(page) ? { ...serp, snapshot: redactAriaValues(serp.snapshot) } : serp;
+}
+
 async function getRawAriaSnapshot(page) {
   if (!page || page.isClosed()) {
     return null;
@@ -5582,7 +5588,7 @@ app.get('/tabs/:tabId/snapshot', async (req, res) => {
       const win = windowSnapshot(tabState.lastSnapshot, offset);
       const response = { url: tabState.page.url(), snapshot: win.text, structure: tabState.lastStructure, refsCount: tabState.refs.size, truncated: win.truncated, totalChars: win.totalChars, hasMore: win.hasMore, nextOffset: win.nextOffset };
       if (req.query.includeScreenshot === 'true') {
-        const pngBuffer = await tabState.page.screenshot({ type: 'png' });
+        const pngBuffer = await screenshotPage(tabState.page);
         response.screenshot = { data: pngBuffer.toString('base64'), mimeType: 'image/png' };
       }
       if (req.query.annotateScreenshot === 'true') {
@@ -5608,7 +5614,7 @@ app.get('/tabs/:tabId/snapshot', async (req, res) => {
       
       // Google SERP fast path -- DOM extraction instead of ariaSnapshot
       if (isGoogleSerp(pageUrl)) {
-        const { refs: googleRefs, snapshot: googleSnapshot } = await extractGoogleSerp(tabState.page);
+        const { refs: googleRefs, snapshot: googleSnapshot } = await extractSerpSnapshot(tabState.page);
         tabState.refs = googleRefs;
         tabState.lastSnapshot = googleSnapshot;
         snapshotBytes.labels('google_serp').observe(Buffer.byteLength(googleSnapshot, 'utf8'));
@@ -5624,7 +5630,7 @@ app.get('/tabs/:tabId/snapshot', async (req, res) => {
           nextOffset: win.nextOffset,
         };
         if (req.query.includeScreenshot === 'true') {
-          const pngBuffer = await tabState.page.screenshot({ type: 'png' });
+          const pngBuffer = await screenshotPage(tabState.page);
           response.screenshot = { data: pngBuffer.toString('base64'), mimeType: 'image/png' };
         }
         if (req.query.annotateScreenshot === 'true') {
@@ -5655,7 +5661,7 @@ app.get('/tabs/:tabId/snapshot', async (req, res) => {
       };
 
       if (req.query.includeScreenshot === 'true') {
-        const pngBuffer = await tabState.page.screenshot({ type: 'png' });
+        const pngBuffer = await screenshotPage(tabState.page);
         response.screenshot = { data: pngBuffer.toString('base64'), mimeType: 'image/png' };
       }
       if (req.query.annotateScreenshot === 'true') {
@@ -5885,7 +5891,7 @@ app.get('/tabs/:tabId/tables/:tableId/rows', async (req, res) => {
       offset || 0,
     ), HANDLER_TIMEOUT_MS, () => destroyTimedOutTab(session, req.params.tabId, 'operation_timeout', userId)));
     if (!table) return res.status(404).json({ error: 'Rendered table not found or unavailable' });
-    res.json({ url: found.tabState.page.url(), ...table });
+    res.json({ url: found.tabState.page.url(), ...(isProtectedPage(found.tabState.page) ? redactTableRows(table) : table) });
   } catch (err) {
     log('error', 'table rows failed', { reqId: req.reqId, tabId: req.params.tabId, error: err.message });
     handleRouteError(err, req, res);
@@ -6779,7 +6785,7 @@ app.post('/tabs/:tabId/upload', parseUploadBody, async (req, res) => {
  *               mode:
  *                 type: string
  *                 enum: [fill, keyboard, protected]
- *                 description: fill (default; a native select chooses its matching option), keyboard (real key events), or protected for vault-sourced text into one ref. Protected requires merchantOrigin and no selector or submit; the top-level page must be that exact origin and the ref's document must be it or an allowed payment-processor frame reached only through processor frames, or lie on a processor frame chain pinned to that exact merchant. The text is written inside the verified element's own document and only while that element holds focus; a focus handoff is refused. It is refused in traced contexts, never emits an event or logs the text, sanitizes errors, and returns only whether the field now holds the value. After any protected write, snapshot, AX and page-structure output for that page (including the tab:snapshot event) carries no form-field values or selected options.
+ *                 description: fill (default; a native select chooses its matching option), keyboard (real key events), or protected for vault-sourced text into one ref. Protected requires merchantOrigin and no selector or submit; the top-level page must be that exact origin and the ref's document must be it or an allowed payment-processor frame reached only through processor frames, or lie on a processor frame chain pinned to that exact merchant. The text is written inside the verified element's own document and only while that element holds focus; a focus handoff is refused. It is refused in traced contexts, never emits an event or logs the text, sanitizes errors, and returns only whether the field now holds the value. After any protected write, snapshot, AX, page-structure and table-row output for that page (including the tab:snapshot event) carries no form-field values, selected options or card-number-shaped digit runs, and screenshots paint over every value-bearing control. Only input and textarea targets accept protected text.
  *               merchantOrigin:
  *                 type: string
  *                 description: Required for mode=protected. Exact top-level origin the caller verified.
@@ -6860,6 +6866,9 @@ app.post('/tabs/:tabId/type', async (req, res) => {
       }
       
       if (isProtected) {
+        // Snapshots cached before the write may still hold field values.
+        tabState.lastSnapshot = null;
+        tabState.lastStructure = null;
         protectedResult = await protectedType(tabState.page, locator, text, { merchantOrigin });
         return;
       }
@@ -8261,7 +8270,7 @@ app.get('/tabs/:tabId/screenshot', async (req, res) => {
     session.lastAccess = Date.now();
     
     const { tabState } = found;
-    const buffer = await tabState.page.screenshot({ type: 'png', fullPage });
+    const buffer = await screenshotPage(tabState.page, { fullPage });
     pluginEvents.emit('tab:screenshot', { userId, tabId: req.params.tabId, buffer });
     res.set('Content-Type', 'image/png');
     res.send(buffer);
@@ -8457,7 +8466,11 @@ app.post('/tabs/:tabId/evaluate', express.json({ limit: CONFIG.evaluateMaxBodySi
       const running = { until: Date.now() + timeoutMs };
       (tabState.evaluating ??= new Set()).add(running);
       return Promise.resolve()
-        .then(() => evaluateOperation(tabState.page, req.body, { userId, tabId: req.params.tabId }))
+        .then(() => {
+          // A protected evaluation marks the page; drop snapshots cached before it.
+          if (req.body?.secret === true || req.body?.paymentOperation !== undefined) { tabState.lastSnapshot = null; tabState.lastStructure = null; }
+          return evaluateOperation(tabState.page, req.body, { userId, tabId: req.params.tabId });
+        })
         .finally(() => tabState.evaluating.delete(running));
     };
     const result = await withUserLimit(userId, () => withTabLock(req.params.tabId, evaluate, timeoutMs));
@@ -9773,7 +9786,7 @@ app.get('/snapshot', async (req, res) => {
       const win = windowSnapshot(tabState.lastSnapshot, offset);
       const response = { ok: true, format: 'aria', targetId, url: tabState.page.url(), snapshot: win.text, structure: tabState.lastStructure, refsCount: tabState.refs.size, truncated: win.truncated, totalChars: win.totalChars, hasMore: win.hasMore, nextOffset: win.nextOffset };
       if (req.query.includeScreenshot === 'true') {
-        const pngBuffer = await tabState.page.screenshot({ type: 'png' });
+        const pngBuffer = await screenshotPage(tabState.page);
         response.screenshot = { data: pngBuffer.toString('base64'), mimeType: 'image/png' };
       }
       return res.json(response);
@@ -9783,7 +9796,7 @@ app.get('/snapshot', async (req, res) => {
     
     // Google SERP fast path
     if (isGoogleSerp(pageUrl)) {
-      const { refs: googleRefs, snapshot: googleSnapshot } = await extractGoogleSerp(tabState.page);
+      const { refs: googleRefs, snapshot: googleSnapshot } = await extractSerpSnapshot(tabState.page);
       tabState.refs = googleRefs;
       tabState.lastSnapshot = googleSnapshot;
       tabState.lastStructure = null;
@@ -9797,7 +9810,7 @@ app.get('/snapshot', async (req, res) => {
         hasMore: win.hasMore, nextOffset: win.nextOffset,
       };
       if (req.query.includeScreenshot === 'true') {
-        const pngBuffer = await tabState.page.screenshot({ type: 'png' });
+        const pngBuffer = await screenshotPage(tabState.page);
         response.screenshot = { data: pngBuffer.toString('base64'), mimeType: 'image/png' };
       }
       return res.json(response);
@@ -9850,7 +9863,7 @@ app.get('/snapshot', async (req, res) => {
     };
 
     if (req.query.includeScreenshot === 'true') {
-      const pngBuffer = await tabState.page.screenshot({ type: 'png' });
+      const pngBuffer = await screenshotPage(tabState.page);
       response.screenshot = { data: pngBuffer.toString('base64'), mimeType: 'image/png' };
     }
 

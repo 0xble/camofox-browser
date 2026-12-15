@@ -36,7 +36,8 @@ describe('snapshots after protected entry never return the written value', () =>
       const typed = await client.request('POST', `/tabs/${tabId}/type`, { userId: client.userId, mode: 'protected', ref, text: TEST_PAN, merchantOrigin });
       expect(typed).toEqual({ ok: true, filled: true, kind: 'text' });
 
-      const after = await client.getSnapshot(tabId);
+      const after = await client.getSnapshot(tabId, { includeScreenshot: true });
+      expect(after.screenshot?.mimeType).toBe('image/png');
       const ax = await client.request('GET', `/tabs/${tabId}/ax?userId=${encodeURIComponent(client.userId)}`);
       for (const body of [after, ax]) {
         const text = JSON.stringify(body);
