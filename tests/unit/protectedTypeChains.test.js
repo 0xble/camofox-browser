@@ -4,6 +4,7 @@ import { Camoufox } from 'camoufox-js';
 import { createProtectedType } from '../../lib/protected-type.js';
 import { MERCHANT_PAYMENT_CHAINS, PAYMENT_FRAME_ORIGINS } from '../../lib/payment-frames.js';
 import { trackContextTracing } from '../../lib/context-tracing.js';
+import { isProtectedPage, redactAriaValues, screenshotPage } from '../../lib/protected-redaction.js';
 
 const listen = server => new Promise(resolve => server.listen(0, '127.0.0.1', () => resolve(`http://127.0.0.1:${server.address().port}`)));
 const close = server => new Promise(resolve => server.close(resolve));
@@ -32,14 +33,22 @@ describe('protected type through pinned merchant payment chains (synthetic Camou
     o = {};
     for (const name of ['zoom', 'zuora', 'uber', 'payments', 'fields', 'foreign', 'shared']) o[name] = await origin(name);
     route.zuora = html(() => `${CARD_FIELD}${EXPIRY}`);
-    route.fields = html(() => CARD_FIELD);
+    route.fields = html(req => (req.url.startsWith('/steal-select')
+      ? `${CARD_FIELD}<input aria-label="Decoy" id="decoy"><script>const own = HTMLInputElement.prototype.select; HTMLInputElement.prototype.select = function () { own.call(this); if (this.id === 'pan') document.getElementById('decoy').focus(); };</script>`
+      : req.url.startsWith('/steal')
+      ? `${CARD_FIELD}<input aria-label="Decoy" id="decoy"><script>document.getElementById('pan').addEventListener('focus', () => document.getElementById('decoy').focus());</script>`
+      : CARD_FIELD));
     route.shared = html(req => (req.url.startsWith('/wrap-payments')
       ? `<iframe name="payments_hub" src="${o.payments}/add"></iframe>`
       : CARD_FIELD));
     route.foreign = html(req => (req.url.startsWith('/wrap-payments')
       ? `<iframe name="payments_hub" src="${o.payments}/add"></iframe>`
       : CARD_FIELD));
-    route.payments = html(req => (req.url.startsWith('/sandboxed')
+    route.payments = html(req => (req.url.startsWith('/steal-select')
+      ? `<iframe name="hosted-field-number" src="${o.fields}/steal-select"></iframe>`
+      : req.url.startsWith('/steal')
+      ? `<iframe name="hosted-field-number" src="${o.fields}/steal"></iframe>`
+      : req.url.startsWith('/sandboxed')
       ? `<iframe name="hosted-field-number" sandbox="allow-scripts allow-same-origin" src="${o.fields}/number"></iframe>`
       : req.url.startsWith('/shared')
         ? `<iframe name="shared-field" src="${o.shared}/field"></iframe>`
@@ -57,6 +66,8 @@ describe('protected type through pinned merchant payment chains (synthetic Camou
       '/pinned-then-shared': `<iframe name="payments_hub" src="${o.payments}/shared"></iframe>`,
       '/shared-direct': `<iframe name="shared-field" src="${o.shared}/field"></iframe>`,
       '/sandboxed': `<iframe name="payments_hub" src="${o.payments}/sandboxed"></iframe>`,
+      '/steal': `<iframe name="payments_hub" src="${o.payments}/steal"></iframe>`,
+      '/steal-select': `<iframe name="payments_hub" src="${o.payments}/steal-select"></iframe>`,
       '/sandboxed-hub': `<iframe name="payments_hub" sandbox="allow-scripts allow-same-origin" src="${o.payments}/add"></iframe>`,
     })[req.url] || '');
     protectedType = createProtectedType({
@@ -126,6 +137,97 @@ describe('protected type through pinned merchant payment chains (synthetic Camou
     const hub = page.frame({ name: 'payments_hub' });
     expect(await protectedType(page, hub.getByRole('combobox', { name: 'Country' }), 'US', { merchantOrigin: o.uber }))
       .toEqual({ filled: true, kind: 'select' });
+  });
+
+  test('post-fill snapshots of both chains never carry the written value', async () => {
+    const zuora = await open(`${o.zoom}/billing/payment`, 'z_hppm_iframe');
+    expect(isProtectedPage(page)).toBe(false);
+    await protectedType(page, zuora.locator('#pan'), TEST_PAN, { merchantOrigin: o.zoom });
+    expect(isProtectedPage(page)).toBe(true);
+    // The raw accessibility tree does expose it; the redaction is what removes it.
+    const raw = await zuora.locator('body').ariaSnapshot();
+    expect(raw).toContain(TEST_PAN);
+    expect(redactAriaValues(raw)).not.toContain(TEST_PAN);
+    expect(redactAriaValues(raw)).toContain('textbox "Card number"');
+
+    const uberPage = await context.newPage();
+    await uberPage.goto(`${o.uber}/home`);
+    const field = uberPage.frame({ name: 'hosted-field-number' });
+    await field.waitForSelector('#pan');
+    await protectedType(uberPage, field.locator('#pan'), TEST_PAN, { merchantOrigin: o.uber });
+    expect(isProtectedPage(uberPage)).toBe(true);
+    expect(redactAriaValues(await field.locator('body').ariaSnapshot())).not.toContain(TEST_PAN);
+
+    // The nested hosted field is painted over in screenshots of the protected page.
+    const box = await field.locator('#pan').boundingBox();
+    await field.locator('#pan').evaluate(el => { el.style.background = 'rgb(255, 0, 0)'; });
+    const shot = await screenshotPage(uberPage);
+    const probe = await uberPage.evaluate(async ({ data, x, y }) => {
+      const img = new Image();
+      img.src = `data:image/png;base64,${data}`;
+      await img.decode();
+      const canvas = Object.assign(document.createElement('canvas'), { width: img.width, height: img.height });
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(img, 0, 0);
+      return [...ctx.getImageData(Math.round(x), Math.round(y), 1, 1).data].slice(0, 3);
+    }, { data: shot.toString('base64'), x: box.x + box.width / 2, y: box.y + box.height / 2 });
+    expect(probe).toEqual([0, 0, 0]);
+
+    // Text that mirrors the field elsewhere in the frame is painted over too.
+    await field.evaluate(v => {
+      const mirror = Object.assign(document.createElement('div'), { id: 'mirror', textContent: `Card ${v}` });
+      Object.assign(mirror.style, { background: 'rgb(0, 255, 0)', padding: '20px', fontSize: '24px' });
+      document.body.append(mirror);
+    }, TEST_PAN);
+    const mbox = await field.locator('#mirror').boundingBox();
+    const mshot = await screenshotPage(uberPage);
+    const mprobe = await uberPage.evaluate(async ({ data, x, y }) => {
+      const img = new Image();
+      img.src = `data:image/png;base64,${data}`;
+      await img.decode();
+      const canvas = Object.assign(document.createElement('canvas'), { width: img.width, height: img.height });
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(img, 0, 0);
+      return [...ctx.getImageData(Math.round(x), Math.round(y), 1, 1).data].slice(0, 3);
+    }, { data: mshot.toString('base64'), x: mbox.x + 4, y: mbox.y + 4 });
+    expect(mprobe).toEqual([0, 0, 0]);
+    expect(await field.locator('[data-camofox-protected-mask]').count()).toBe(0);
+
+    // Overlapping captures each keep the mirror masked.
+    const shots = await Promise.all([screenshotPage(uberPage), screenshotPage(uberPage), screenshotPage(uberPage)]);
+    for (const shot of shots) {
+      const p = await uberPage.evaluate(async ({ data, x, y }) => {
+        const img = new Image();
+        img.src = `data:image/png;base64,${data}`;
+        await img.decode();
+        const canvas = Object.assign(document.createElement('canvas'), { width: img.width, height: img.height });
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(img, 0, 0);
+        return [...ctx.getImageData(Math.round(x), Math.round(y), 1, 1).data].slice(0, 3);
+      }, { data: shot.toString('base64'), x: mbox.x + 4, y: mbox.y + 4 });
+      expect(p).toEqual([0, 0, 0]);
+    }
+    expect(await field.locator('[data-camofox-protected-mask]').count()).toBe(0);
+  });
+
+  test('the write is bound to the checked field: a focus handoff is refused and nothing lands elsewhere', async () => {
+    await page.goto(`${o.uber}/steal`);
+    const field = page.frame({ name: 'hosted-field-number' });
+    await field.waitForSelector('#pan');
+    await refusedWithoutDisclosure(protectedType(page, field.locator('#pan'), TEST_PAN, { merchantOrigin: o.uber }));
+    expect(await field.locator('#pan').inputValue()).toBe('');
+    expect(await field.locator('#decoy').inputValue()).toBe('');
+  });
+
+  test('page script wrapping select() cannot redirect the write (isolated evaluation world)', async () => {
+    await page.goto(`${o.uber}/steal-select`);
+    const field = page.frame({ name: 'hosted-field-number' });
+    await field.waitForSelector('#pan');
+    // The page replaced HTMLInputElement.prototype.select to move focus to a
+    // decoy. The write runs with native DOM methods, so the text still lands
+    // only in the checked field.
+    expect(await protectedType(page, field.locator('#pan'), TEST_PAN, { merchantOrigin: o.uber })).toEqual({ filled: true, kind: 'text' });
+    expect(await field.locator('#decoy').inputValue()).toBe('');
   });
 
   test('a pinned processor is refused under any other merchant', async () => {

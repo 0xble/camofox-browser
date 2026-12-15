@@ -225,4 +225,12 @@ describe('payment-frame evaluate transport (synthetic cross-origin Camoufox fixt
     expect((await request({ expression: '"synthetic-secret"', secret: true })).ok).toBe(true);
     expect(captured).toEqual([]);
   });
+
+  test('on a protected page, a value read and cleared in one evaluation is still redacted', async () => {
+    await operation(page, { expression: `(() => { const i = Object.assign(document.createElement('input'), { id: 'cvc' }); document.body.append(i); i.value = '042'; return true; })()`, secret: true }, {});
+    captured.length = 0;
+    const result = await operation(page, { expression: `(() => { const i = document.getElementById('cvc'); const v = i.value; i.value = ''; return { v, n: Number(v) }; })()` }, {});
+    expect(result).toEqual({ v: '[redacted]', n: '[redacted]' });
+    expect(JSON.stringify(captured)).not.toContain('042');
+  });
 });

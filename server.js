@@ -31,7 +31,8 @@ import { createStorageStateExportHandler } from './lib/storage-state.js';
 import { MIN_USABLE_POPUP, POPUP_RESIZE_TARGET, shouldResizePopup } from './lib/popup-sizing.js';
 import { windowSnapshot } from './lib/snapshot.js';
 import { chooseRefsAfterRebuild, iframeSnapshotBudgetMs, markRefsIncomplete, retainedRefsStillAttached } from './lib/snapshot-refs.js';
-import { extractPageStructure, extractTableRows, attachStructureRefs } from './lib/page-structure.js';
+import { extractPageStructure as extractRawPageStructure, extractTableRows, attachStructureRefs } from './lib/page-structure.js';
+import { isProtectedPage, redactAriaValues, redactStructureValues, redactTableRows, scrubDeep, protectedPageError, liveFieldValues, screenshotPage } from './lib/protected-redaction.js';
 import {
   MAX_DOWNLOAD_INLINE_BYTES,
   clearTabDownloads,
@@ -426,12 +427,14 @@ function safeError(err) {
   return err.message;
 }
 
-function sendError(res, err, extraFields = {}) {
+// `shown` is what leaves the server (message, Sentry); `err` decides status,
+// code and recovery. They differ only for a page holding protected input.
+function sendError(res, err, extraFields = {}, shown = err) {
   const status = browserErrorStatus(err) || 500;
   const code = browserErrorCode(err);
   const recovery = browserErrorRecovery(err);
   const body = {
-    error: safeError(err),
+    error: safeError(shown),
     retryable: isRetryableBrowserError(err),
     ...extraFields,
   };
@@ -442,7 +445,7 @@ function sendError(res, err, extraFields = {}) {
   if (status >= 500 && !err.statusCode && !recovery) {
     const req = res.req;
     const userId = req?.query?.userId || req?.body?.userId;
-    sentryCaptureException(err, {
+    sentryCaptureException(shown, {
       path: req?.originalUrl,
       route: req?.route?.path,
       method: req?.method,
@@ -2457,14 +2460,14 @@ function isProxyError(err) {
     msg.includes('NS_ERROR_NET_TIMEOUT') || msg.includes('NS_ERROR_UNKNOWN_HOST');
 }
 
-function handleRouteError(err, req, res, extraFields = {}) {
+function handleRouteError(err, req, res, extraFields = {}, { shown = err } = {}) {
   const failureType = classifyError(err);
   const action = actionFromReq(req);
   failuresTotal.labels(failureType, action).inc();
   // These paths already contained the failure. Do not reinterpret their
   // original timeout/closed-context text as permission to destroy a session.
   if (err.code === 'handoff_unavailable' || err.code === 'shared_page_unavailable' || err.code === 'request_timeout' || err.code === 'identity_transition_timeout') {
-    return sendError(res, err, extraFields);
+    return sendError(res, err, extraFields, shown);
   }
 
   const userId = req.body?.userId || req.query?.userId;
@@ -2494,7 +2497,7 @@ function handleRouteError(err, req, res, extraFields = {}) {
     tabHealth: foundForContext?.tabState?.healthTracker?.snapshot?.(),
   };
   if (tabId) {
-    pluginEvents.emit('tab:error', { userId, tabId, error: err, ...sentryContext });
+    pluginEvents.emit('tab:error', { userId, tabId, error: shown, ...sentryContext });
   }
   if (isPageCrashedError(err)) {
     if (foundForContext) destroyTab(sessions.get(normalizeUserId(userId)), tabId, 'page_crashed', userId);
@@ -2545,7 +2548,7 @@ function handleRouteError(err, req, res, extraFields = {}) {
   // Destroy the user's session so the next request gets a fresh context with a new proxy.
   if (isProxyError(err) && proxyPool?.canRotateSessions && userId) {
     log('warn', 'proxy error detected, destroying user session for fresh proxy on next request', {
-      action, userId, error: err.message,
+      action, userId, error: shown.message,
     });
     browserRestartsTotal.labels('proxy_error').inc();
     destroySession(userId).catch(() => {});
@@ -2557,7 +2560,7 @@ function handleRouteError(err, req, res, extraFields = {}) {
   // the existing session (and its tabs) available for the retry.
   if (isTimeoutError(err) && err.code !== 'new_page_timeout' && userId && NAVIGATION_TIMEOUT_ACTIONS.has(action)) {
     log('warn', 'navigation timeout — preserving session and tab', {
-      action, userId, error: err.message,
+      action, userId, error: shown.message,
     });
   }
   // Lock queue timeout means the tab may be unresponsive, but the shared
@@ -2596,7 +2599,7 @@ function handleRouteError(err, req, res, extraFields = {}) {
       if (ts.consecutiveFailures === 3) {
         const _proxyErr = classifyProxyError(err?.message);
         reporter.reportHang(action, req.startTime ? Date.now() - req.startTime : 0, {
-          error: err,
+          error: shown,
           healthSnapshot: ts.healthTracker ? ts.healthTracker.snapshot() : undefined,
           healthTracker: ts.healthTracker || null,
           resourceOpts: _resourceOpts(),
@@ -2617,7 +2620,7 @@ function handleRouteError(err, req, res, extraFields = {}) {
       }
     }
   }
-  sendError(res, err, extraFields);
+  sendError(res, err, extraFields, shown);
 }
 
 function destroyTab(session, tabId, reason, userId) {
@@ -3384,7 +3387,8 @@ async function extractGoogleSerp(page) {
     if (searchInput) {
       const name = 'Search';
       const refId = addRef('searchbox', name);
-      snapshot.push('- searchbox "' + name + '" [' + refId + ']: ' + (searchInput.value || ''));
+      // One line: a multi-line textarea query must not spill outside its field line.
+      snapshot.push('- searchbox "' + name + '" [' + refId + ']: ' + (searchInput.value || '').replace(/\s+/g, ' ').trim());
     }
     
     const navContainer = document.querySelector('div[role="navigation"], div[role="list"]');
@@ -3685,7 +3689,50 @@ function snapshotCandidateFrames(page) {
   });
 }
 
+// Every snapshot, AX and structure read goes through these wrappers, so a
+// page that received a protected write never returns a field value. The
+// protection check runs after capture: a write always marks the page first.
+async function extractPageStructure(page) {
+  const structure = await extractRawPageStructure(page);
+  return isProtectedPage(page) ? redactStructureValues(structure) : structure;
+}
+
 async function getAriaSnapshot(page) {
+  const yaml = await getRawAriaSnapshot(page);
+  return isProtectedPage(page) ? redactAriaValues(yaml) : yaml;
+}
+
+// A Google SERP snapshot is built from the DOM, not the AX tree.
+async function extractSerpSnapshot(page) {
+  const serp = await extractGoogleSerp(page);
+  return isProtectedPage(page) ? { ...serp, snapshot: redactAriaValues(serp.snapshot) } : serp;
+}
+
+// Final outbound pass for a protected page: scrubs ref names, labels, cached
+// text and anything else in the response of exact live field values and
+// card-number-shaped runs, after refs are annotated. Unprotected pages pass
+// through unchanged.
+async function protectedView(page, body) {
+  if (!isProtectedPage(page)) return body;
+  // Structure can be captured before a write marks the page (the legacy
+  // /snapshot route reads it outside the tab lock), so redact it here too.
+  if (!body || typeof body !== 'object') return scrubDeep(body, await liveFieldValues(page));
+  // The only exempt field is a screenshot this server captured (already
+  // masked); it is detached before scrubbing and reattached unchanged.
+  const { screenshot, ...rest } = body;
+  if (rest.structure) rest.structure = redactStructureValues(rest.structure);
+  const view = scrubDeep(rest, await liveFieldValues(page));
+  return screenshot === undefined ? view : { ...view, screenshot };
+}
+
+// Cached snapshot text, re-redacted on read when the page is now protected
+// (covers a capture that raced the first protected write).
+async function cachedSnapshotText(page, text) {
+  if (!text || !isProtectedPage(page)) return text;
+  return scrubDeep(redactAriaValues(text), await liveFieldValues(page));
+}
+
+async function getRawAriaSnapshot(page) {
   if (!page || page.isClosed()) {
     return null;
   }
@@ -5566,17 +5613,17 @@ app.get('/tabs/:tabId/snapshot', async (req, res) => {
 
     // Cached chunk retrieval for offset>0 requests
     if (offset > 0 && tabState.lastSnapshot) {
-      const win = windowSnapshot(tabState.lastSnapshot, offset);
+      const win = windowSnapshot(await cachedSnapshotText(tabState.page, tabState.lastSnapshot), offset);
       const response = { url: tabState.page.url(), snapshot: win.text, structure: tabState.lastStructure, refsCount: tabState.refs.size, truncated: win.truncated, totalChars: win.totalChars, hasMore: win.hasMore, nextOffset: win.nextOffset };
       if (req.query.includeScreenshot === 'true') {
-        const pngBuffer = await tabState.page.screenshot({ type: 'png' });
+        const pngBuffer = await screenshotPage(tabState.page);
         response.screenshot = { data: pngBuffer.toString('base64'), mimeType: 'image/png' };
       }
       if (req.query.annotateScreenshot === 'true') {
         response.screenshotAnnotations = await getRefAnnotations(tabState.page, tabState.refs);
       }
       log('info', 'snapshot (cached offset)', { reqId: req.reqId, tabId: req.params.tabId, offset, totalChars: win.totalChars });
-      return res.json(response);
+      return res.json(await protectedView(tabState.page, response));
     }
 
     const result = await withUserLimit(userId, () => withTabLock(req.params.tabId, async () => {
@@ -5595,7 +5642,7 @@ app.get('/tabs/:tabId/snapshot', async (req, res) => {
       
       // Google SERP fast path -- DOM extraction instead of ariaSnapshot
       if (isGoogleSerp(pageUrl)) {
-        const { refs: googleRefs, snapshot: googleSnapshot } = await extractGoogleSerp(tabState.page);
+        const { refs: googleRefs, snapshot: googleSnapshot } = await extractSerpSnapshot(tabState.page);
         tabState.refs = googleRefs;
         tabState.lastSnapshot = googleSnapshot;
         snapshotBytes.labels('google_serp').observe(Buffer.byteLength(googleSnapshot, 'utf8'));
@@ -5611,7 +5658,7 @@ app.get('/tabs/:tabId/snapshot', async (req, res) => {
           nextOffset: win.nextOffset,
         };
         if (req.query.includeScreenshot === 'true') {
-          const pngBuffer = await tabState.page.screenshot({ type: 'png' });
+          const pngBuffer = await screenshotPage(tabState.page);
           response.screenshot = { data: pngBuffer.toString('base64'), mimeType: 'image/png' };
         }
         if (req.query.annotateScreenshot === 'true') {
@@ -5623,7 +5670,7 @@ app.get('/tabs/:tabId/snapshot', async (req, res) => {
       tabState.refs = await refreshTabRefs(tabState, { reason: 'snapshot' });
       const ariaYaml = await getAriaSnapshot(tabState.page);
       const structure = attachStructureRefs(await extractPageStructure(tabState.page), tabState.refs);
-      let annotatedYaml = annotateAriaSnapshotRefs(ariaYaml || '', tabState.refs);
+      let annotatedYaml = await cachedSnapshotText(tabState.page, annotateAriaSnapshotRefs(ariaYaml || '', tabState.refs));
       
       tabState.lastSnapshot = annotatedYaml;
       tabState.lastStructure = structure;
@@ -5642,7 +5689,7 @@ app.get('/tabs/:tabId/snapshot', async (req, res) => {
       };
 
       if (req.query.includeScreenshot === 'true') {
-        const pngBuffer = await tabState.page.screenshot({ type: 'png' });
+        const pngBuffer = await screenshotPage(tabState.page);
         response.screenshot = { data: pngBuffer.toString('base64'), mimeType: 'image/png' };
       }
       if (req.query.annotateScreenshot === 'true') {
@@ -5650,7 +5697,7 @@ app.get('/tabs/:tabId/snapshot', async (req, res) => {
       }
 
       return response;
-    }, requestTimeoutMs()));
+    }, requestTimeoutMs())).then(body => protectedView(tabState.page, body));
 
     pluginEvents.emit('tab:snapshot', { userId: req.query.userId, tabId: req.params.tabId, snapshot: result.snapshot });
     log('info', 'snapshot', { reqId: req.reqId, tabId: req.params.tabId, url: result.url, snapshotLen: result.snapshot?.length, refsCount: result.refsCount, hasScreenshot: !!result.screenshot, hasAnnotations: !!result.screenshotAnnotations, truncated: result.truncated });
@@ -5716,7 +5763,7 @@ app.get('/tabs/:tabId/ax', async (req, res) => {
     const result = await withUserLimit(userId, () => withTimeout((async () => {
       const url = tabState.page.url();
       const title = await tabState.page.title().catch(() => '');
-      return { url, title, viewport: tabState.page.viewportSize() || null, snapshot: await getAriaSnapshot(tabState.page) };
+      return protectedView(tabState.page, { url, title, viewport: tabState.page.viewportSize() || null, snapshot: await getAriaSnapshot(tabState.page) });
     })(), requestTimeoutMs(), 'ax'));
     log('info', 'ax', { reqId: req.reqId, tabId: req.params.tabId, url: result.url, snapshotLen: result.snapshot?.length });
     res.json(result);
@@ -5788,11 +5835,11 @@ app.get('/tabs/:tabId/actionables', async (req, res) => {
     const result = await withUserLimit(userId, () => withTabLock(req.params.tabId, async () => {
       const { tabState } = found;
       tabState.toolCalls++; tabState.consecutiveTimeouts = 0; tabState.consecutiveFailures = 0;
-      return {
+      return protectedView(tabState.page, {
         url: tabState.page.url(),
         actionables: await actionablesForRefs(tabState.page, tabState.refs, { limit }),
         inputs: await inputsForRefs(tabState.page, tabState.refs),
-      };
+      });
     }, HANDLER_TIMEOUT_MS, () => destroyTimedOutTab(session, req.params.tabId, 'operation_timeout', userId)));
     res.json(result);
   } catch (err) {
@@ -5872,7 +5919,7 @@ app.get('/tabs/:tabId/tables/:tableId/rows', async (req, res) => {
       offset || 0,
     ), HANDLER_TIMEOUT_MS, () => destroyTimedOutTab(session, req.params.tabId, 'operation_timeout', userId)));
     if (!table) return res.status(404).json({ error: 'Rendered table not found or unavailable' });
-    res.json({ url: found.tabState.page.url(), ...table });
+    res.json(await protectedView(found.tabState.page, { url: found.tabState.page.url(), ...(isProtectedPage(found.tabState.page) ? redactTableRows(table) : table) }));
   } catch (err) {
     log('error', 'table rows failed', { reqId: req.reqId, tabId: req.params.tabId, error: err.message });
     handleRouteError(err, req, res);
@@ -6207,7 +6254,7 @@ app.post('/tabs/:tabId/click', async (req, res) => {
         // acting on a stale ref that now points at a different element.
         if (expectedRole || expectedAccessibleName !== undefined) {
           const mismatch = await semanticTargetMismatchResult(tabState, ref, expectedRole, expectedAccessibleName);
-          if (mismatch) return mismatch;
+          if (mismatch) return protectedView(tabState.page, mismatch);
           locator = refToLocator(tabState.page, ref, tabState.refs);
           if (!locator) throw new StaleRefsError(ref, 'none', tabState.refs.size);
         }
@@ -6766,7 +6813,7 @@ app.post('/tabs/:tabId/upload', parseUploadBody, async (req, res) => {
  *               mode:
  *                 type: string
  *                 enum: [fill, keyboard, protected]
- *                 description: fill (default; a native select chooses its matching option), keyboard (real key events), or protected for vault-sourced text into one ref. Protected requires merchantOrigin and no selector or submit; the top-level page must be that exact origin and the ref's document must be it or an allowed payment-processor frame reached only through processor frames, or lie on a processor frame chain pinned to that exact merchant. It is refused in traced contexts, never emits an event or logs the text, sanitizes errors, and returns only whether the field now holds the value.
+ *                 description: fill (default; a native select chooses its matching option), keyboard (real key events), or protected for vault-sourced text into one ref. Protected requires merchantOrigin and no selector or submit; the top-level page must be that exact origin and the ref's document must be it or an allowed payment-processor frame reached only through processor frames, or lie on a processor frame chain pinned to that exact merchant. The text is written inside the verified element's own document and only while that element holds focus; a focus handoff is refused. A ref that no longer resolves is refused with stale_refs (never rebuilt and retried, since rebuilt refs can name a different field). It is refused in traced contexts, never emits an event or logs the text, sanitizes errors, and returns only whether the field now holds the value. After any protected write, snapshot, AX, page-structure and table-row output for that page (including the tab:snapshot event) carries no form-field values, selected options or card-number-shaped digit runs; link, ordinary evaluate results and errors for that page are scrubbed the same way; and screenshots paint over every value-bearing control and any text mirroring a field value or card number. Only input and textarea targets accept protected text.
  *               merchantOrigin:
  *                 type: string
  *                 description: Required for mode=protected. Exact top-level origin the caller verified.
@@ -6838,7 +6885,10 @@ app.post('/tabs/:tabId/type', async (req, res) => {
         // A protected frame ref never falls back to a same-named merchant element.
         const strictFrame = isProtected;
         locator = refToLocator(tabState.page, ref, tabState.refs, { strictFrame });
-        if (!locator) {
+        // A protected ref is never rebuilt and retried: ref IDs are reassigned
+        // on rebuild, so the same eN could name an unrelated field. The caller
+        // takes a fresh snapshot and re-verifies the target instead.
+        if (!locator && !isProtected) {
           log('info', 'auto-refreshing refs before type', { ref, hadRefs: tabState.refs.size, mode });
           tabState.refs = await refreshTabRefs(tabState, { reason: 'type' });
           locator = refToLocator(tabState.page, ref, tabState.refs, { strictFrame });
@@ -6847,6 +6897,9 @@ app.post('/tabs/:tabId/type', async (req, res) => {
       }
       
       if (isProtected) {
+        // Snapshots cached before the write may still hold field values.
+        tabState.lastSnapshot = null;
+        tabState.lastStructure = null;
         protectedResult = await protectedType(tabState.page, locator, text, { merchantOrigin });
         return;
       }
@@ -7892,7 +7945,7 @@ app.get('/tabs/:tabId/links', async (req, res) => {
       };
     });
     
-    res.json(result);
+    res.json(await protectedView(tabState.page, result));
   } catch (err) {
     log('error', 'links failed', { reqId: req.reqId, error: err.message });
     handleRouteError(err, req, res);
@@ -8248,7 +8301,7 @@ app.get('/tabs/:tabId/screenshot', async (req, res) => {
     session.lastAccess = Date.now();
     
     const { tabState } = found;
-    const buffer = await tabState.page.screenshot({ type: 'png', fullPage });
+    const buffer = await screenshotPage(tabState.page, { fullPage });
     pluginEvents.emit('tab:screenshot', { userId, tabId: req.params.tabId, buffer });
     res.set('Content-Type', 'image/png');
     res.send(buffer);
@@ -8444,7 +8497,11 @@ app.post('/tabs/:tabId/evaluate', express.json({ limit: CONFIG.evaluateMaxBodySi
       const running = { until: Date.now() + timeoutMs };
       (tabState.evaluating ??= new Set()).add(running);
       return Promise.resolve()
-        .then(() => evaluateOperation(tabState.page, req.body, { userId, tabId: req.params.tabId }))
+        .then(() => {
+          // A protected evaluation marks the page; drop snapshots cached before it.
+          if (req.body?.secret === true || req.body?.paymentOperation !== undefined) { tabState.lastSnapshot = null; tabState.lastStructure = null; }
+          return evaluateOperation(tabState.page, req.body, { userId, tabId: req.params.tabId });
+        })
         .finally(() => tabState.evaluating.delete(running));
     };
     const result = await withUserLimit(userId, () => withTabLock(req.params.tabId, evaluate, timeoutMs));
@@ -8454,10 +8511,16 @@ app.post('/tabs/:tabId/evaluate', express.json({ limit: CONFIG.evaluateMaxBodySi
     if (req.body?.secret === true || req.body?.paymentOperation !== undefined || req.body?.frameId !== undefined || req.body?.merchantOrigin !== undefined || req.body?.frameOrigin !== undefined) {
       return res.status(409).json({ error: 'Protected evaluation refused or failed; rediscover before retrying.', code: 'payment_frame_binding' });
     }
-    log('error', 'evaluate failed', { reqId: req.reqId, tabId: req.params.tabId, error: err.message });
+    const evalPage = sessions.get(normalizeUserId(req.body?.userId)) && findTab(sessions.get(normalizeUserId(req.body?.userId)), req.params.tabId)?.tabState?.page;
+    // A page exception can quote a protected field. Routing (status, code,
+    // tab and session cleanup) uses the original error; everything that
+    // leaves the server (log, tab:error, hang report, Sentry, response
+    // message) uses a page-free copy. The page is not queried again.
+    const shown = isProtectedPage(evalPage) ? protectedPageError(err) : err;
+    log('error', 'evaluate failed', { reqId: req.reqId, tabId: req.params.tabId, error: shown.message });
     // A timeout keeps the tab but holds its lock until the
     // script settles: operation_timeout, then tab_busy for queued work (CAMOFOX-006).
-    handleRouteError(err, req, res);
+    handleRouteError(err, req, res, {}, { shown });
   }
 });
 
@@ -8597,17 +8660,17 @@ app.post('/tabs/:tabId/extract', express.json({ limit: '256kb' }), async (req, r
     if (!tabState.refs || tabState.refs.size === 0) {
       return res.status(409).json({
         error: 'no refs available -- call GET /tabs/:tabId/snapshot first to build the ref table',
-        snapshot: tabState.lastSnapshot || null,
+        snapshot: (await cachedSnapshotText(tabState.page, tabState.lastSnapshot)) || null,
       });
     }
 
     try {
       const data = extractDeterministic({ schema, refs: tabState.refs });
       log('info', 'extract', { reqId: req.reqId, tabId: req.params.tabId, userId, keys: Object.keys(data) });
-      res.json({ ok: true, data });
+      res.json(isProtectedPage(tabState.page) ? { ok: true, data: scrubDeep(data, await liveFieldValues(tabState.page), { pageContent: true }) } : { ok: true, data });
     } catch (extractErr) {
       log('warn', 'extract failed', { reqId: req.reqId, error: extractErr.message });
-      res.status(422).json({ ok: false, error: extractErr.message, snapshot: tabState.lastSnapshot || null });
+      res.status(422).json(await protectedView(tabState.page, { ok: false, error: extractErr.message, snapshot: (await cachedSnapshotText(tabState.page, tabState.lastSnapshot)) || null }));
     }
   } catch (err) {
     failuresTotal.labels(classifyError(err), 'extract').inc();
@@ -9757,20 +9820,20 @@ app.get('/snapshot', async (req, res) => {
 
     // Cached chunk retrieval
     if (offset > 0 && tabState.lastSnapshot) {
-      const win = windowSnapshot(tabState.lastSnapshot, offset);
+      const win = windowSnapshot(await cachedSnapshotText(tabState.page, tabState.lastSnapshot), offset);
       const response = { ok: true, format: 'aria', targetId, url: tabState.page.url(), snapshot: win.text, structure: tabState.lastStructure, refsCount: tabState.refs.size, truncated: win.truncated, totalChars: win.totalChars, hasMore: win.hasMore, nextOffset: win.nextOffset };
       if (req.query.includeScreenshot === 'true') {
-        const pngBuffer = await tabState.page.screenshot({ type: 'png' });
+        const pngBuffer = await screenshotPage(tabState.page);
         response.screenshot = { data: pngBuffer.toString('base64'), mimeType: 'image/png' };
       }
-      return res.json(response);
+      return res.json(await protectedView(tabState.page, response));
     }
 
     const pageUrl = tabState.page.url();
     
     // Google SERP fast path
     if (isGoogleSerp(pageUrl)) {
-      const { refs: googleRefs, snapshot: googleSnapshot } = await extractGoogleSerp(tabState.page);
+      const { refs: googleRefs, snapshot: googleSnapshot } = await extractSerpSnapshot(tabState.page);
       tabState.refs = googleRefs;
       tabState.lastSnapshot = googleSnapshot;
       tabState.lastStructure = null;
@@ -9784,10 +9847,10 @@ app.get('/snapshot', async (req, res) => {
         hasMore: win.hasMore, nextOffset: win.nextOffset,
       };
       if (req.query.includeScreenshot === 'true') {
-        const pngBuffer = await tabState.page.screenshot({ type: 'png' });
+        const pngBuffer = await screenshotPage(tabState.page);
         response.screenshot = { data: pngBuffer.toString('base64'), mimeType: 'image/png' };
       }
-      return res.json(response);
+      return res.json(await protectedView(tabState.page, response));
     }
     
     tabState.refs = await buildRefs(tabState.page);
@@ -9817,8 +9880,9 @@ app.get('/snapshot', async (req, res) => {
       }).join('\n');
     }
     
+    annotatedYaml = await cachedSnapshotText(tabState.page, annotatedYaml);
     tabState.lastSnapshot = annotatedYaml;
-    tabState.lastStructure = structure;
+    tabState.lastStructure = isProtectedPage(tabState.page) ? redactStructureValues(structure) : structure;
     if (annotatedYaml) snapshotBytes.labels('full').observe(Buffer.byteLength(annotatedYaml, 'utf8'));
     const win = windowSnapshot(annotatedYaml, 0);
 
@@ -9837,11 +9901,11 @@ app.get('/snapshot', async (req, res) => {
     };
 
     if (req.query.includeScreenshot === 'true') {
-      const pngBuffer = await tabState.page.screenshot({ type: 'png' });
+      const pngBuffer = await screenshotPage(tabState.page);
       response.screenshot = { data: pngBuffer.toString('base64'), mimeType: 'image/png' };
     }
 
-    res.json(response);
+    res.json(await protectedView(tabState.page, response));
   } catch (err) {
     log('error', 'openclaw snapshot failed', { reqId: req.reqId, error: err.message });
     handleRouteError(err, req, res);
