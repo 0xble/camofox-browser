@@ -105,6 +105,83 @@ describe('shared identity persistent launch identity', () => {
     expect(contexts[0].executablePath).toBe(await fs.realpath(paired));
   });
 
+  test('checks and prepares the same file when a directory symlink precedes ..', async () => {
+    const appPath = root => path.join(root, 'Browser.app', 'Contents', 'MacOS', 'browser');
+    const makeApp = async root => {
+      const contents = path.join(root, 'Browser.app', 'Contents');
+      await fs.mkdir(path.join(contents, 'MacOS'), { recursive: true });
+      await fs.mkdir(path.join(contents, 'Resources'));
+      await fs.writeFile(path.join(contents, 'Resources', 'properties.json'), '{}');
+      await fs.writeFile(path.join(root, 'version.json'), '{}');
+      await fs.writeFile(appPath(root), '', { mode: 0o755 });
+    };
+    // realpath('link/..') lands in deep/ (the default app); resolve() lands in
+    // profile/ (the paired app).
+    await makeApp(profile);
+    await makeApp(path.join(profile, 'deep'));
+    await fs.mkdir(path.join(profile, 'deep', 'inner'));
+    await fs.symlink(path.join(profile, 'deep', 'inner'), path.join(profile, 'link'));
+    const paired = appPath(profile);
+    const config = {
+      // A raw string: path.join would normalize the '..' away.
+      camoufoxExecutablePath: `${profile}/link/../Browser.app/Contents/MacOS/browser`,
+      camoufoxCacheDir: path.join(profile, 'cache'),
+      sharedIdentityExecutables: new Map([['id1', paired]]),
+    };
+    await expect(prepareEphemeralBrowser(config)).rejects.toThrow('paired');
+    expect(await fs.readdir(path.dirname(paired))).toEqual(['browser']);
+  });
+
+  test('a retargeted external symlink is re-prepared instead of reusing the old engine', async () => {
+    const bundle = path.join(profile, 'bundle');
+    await fs.mkdir(path.join(bundle, 'fontconfig'), { recursive: true });
+    await fs.writeFile(path.join(bundle, 'properties.json'), '{}');
+    await fs.writeFile(path.join(bundle, 'version.json'), '{"version":"159.0","release":"beta.43"}');
+    const engines = ['a', 'b'].map(name => path.join(profile, name, 'camoufox-bin'));
+    for (const engine of engines) {
+      await fs.mkdir(path.dirname(engine), { recursive: true });
+      await fs.writeFile(engine, '', { mode: 0o755 });
+    }
+    const configured = path.join(bundle, 'camoufox-bin');
+    await fs.symlink(engines[0], configured);
+    const paired = path.join(profile, 'paired');
+    await fs.writeFile(paired, '');
+    const config = {
+      camoufoxExecutablePath: configured, camoufoxCacheDir: path.join(profile, 'cache-a'),
+      sharedIdentityExecutables: new Map([['id1', paired]]),
+    };
+    const first = await prepareEphemeralBrowser(config);
+    expect(await fs.realpath(first.launchPath)).toBe(await fs.realpath(engines[0]));
+    await fs.rm(configured);
+    await fs.symlink(engines[1], configured);
+    const restarted = await prepareEphemeralBrowser({ ...config, camoufoxCacheDir: path.join(profile, 'cache-b') }, first.external);
+    expect(restarted.external).not.toBe(first.external);
+    expect(restarted.selected).toBe(await fs.realpath(engines[1]));
+    expect(await fs.realpath(restarted.launchPath)).toBe(await fs.realpath(engines[1]));
+  });
+
+  test('a retargeted symlink onto the paired app is rejected even with a cached preparation', async () => {
+    const bundle = path.join(profile, 'bundle');
+    await fs.mkdir(path.join(bundle, 'fontconfig'), { recursive: true });
+    await fs.writeFile(path.join(bundle, 'properties.json'), '{}');
+    await fs.writeFile(path.join(bundle, 'version.json'), '{"version":"159.0","release":"beta.43"}');
+    const engine = path.join(profile, 'a', 'camoufox-bin');
+    await fs.mkdir(path.dirname(engine), { recursive: true });
+    await fs.writeFile(engine, '', { mode: 0o755 });
+    const paired = path.join(profile, 'paired');
+    await fs.writeFile(paired, '', { mode: 0o755 });
+    const configured = path.join(bundle, 'camoufox-bin');
+    await fs.symlink(engine, configured);
+    const config = {
+      camoufoxExecutablePath: configured, camoufoxCacheDir: path.join(profile, 'cache'),
+      sharedIdentityExecutables: new Map([['id1', paired]]),
+    };
+    const first = await prepareEphemeralBrowser(config);
+    await fs.rm(configured);
+    await fs.symlink(paired, configured);
+    await expect(prepareEphemeralBrowser(config, first.external)).rejects.toThrow('paired');
+  });
+
   test('a rejected ephemeral override leaves the paired app untouched', async () => {
     const contents = path.join(profile, 'Browser.app', 'Contents');
     const bin = path.join(contents, 'MacOS');
