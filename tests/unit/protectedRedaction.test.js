@@ -1,5 +1,5 @@
 import { describe, test, expect } from '@jest/globals';
-import { markProtectedPage, isProtectedPage, redactAriaValues, redactStructureValues, redactTableRows, REDACTED_VALUE } from '../../lib/protected-redaction.js';
+import { markProtectedPage, isProtectedPage, redactAriaValues, redactStructureValues, redactTableRows, scrubDeep, REDACTED_VALUE } from '../../lib/protected-redaction.js';
 import { annotateAriaSnapshotRefs } from '../../lib/aria-annotate.js';
 
 // Synthetic test card only (a public processor test number); never a real card.
@@ -61,13 +61,22 @@ describe('protected page redaction', () => {
     const out = redactAriaValues(line);
     expect(out).toBe(`- 'textbox "Card number: required" [e7]': "${REDACTED_VALUE}"`);
     expect(redactAriaValues(`- 'textbox "It''s: the card"': 4242 4242 4242 4242`)).not.toContain('4242');
+    expect(redactAriaValues(`- 'textbox "It''s: the card"': 4242 4242 4242 4242`)).toContain(`'textbox "It''s: the card"'`);
   });
 
-  test('card-number-shaped runs are scrubbed from any line, names of controls stay intact', () => {
-    const out = redactAriaValues([`- text: Card ${TEST_PAN} saved`, '- paragraph: Order 12345 total', '- button "Pay $12.00"'].join('\n'));
-    expect(out).not.toContain(TEST_PAN);
-    expect(out).toContain('Order 12345 total');
-    expect(out).toContain('- button "Pay $12.00"');
+  test('scrubDeep removes PAN-like runs and exact live values from names, labels and nested text', () => {
+    const body = {
+      snapshot: `- button "Use card ${TEST_PAN}" [e2]\n- paragraph: Order 12345 total`,
+      actionables: [{ ref: 'e2', label: 'Code ABC-777-XYZ', role: 'button' }],
+      screenshot: { data: 'unchanged-base64' },
+      refsCount: 3,
+    };
+    const out = scrubDeep(body, ['ABC-777-XYZ']);
+    expect(JSON.stringify(out)).not.toContain(TEST_PAN);
+    expect(JSON.stringify(out)).not.toContain('ABC-777-XYZ');
+    expect(out.snapshot).toContain('Order 12345 total');
+    expect(out.screenshot).toEqual({ data: 'unchanged-base64' });
+    expect(out.refsCount).toBe(3);
   });
 
   test('redaction keeps refs on the same controls when nested duplicates exist', () => {
@@ -90,7 +99,7 @@ describe('protected page redaction', () => {
         { label: 'Month', tag: 'select', value: '03', options: [{ label: '03', value: '03', selected: true }] },
         { label: 'Card', type: 'text' },
       ] }],
-      tables: [{ rows: [[`Card ${TEST_PAN}`, 'Order 12345']] }],
+      tables: [{ headers: [`H ${TEST_PAN}`], columns: [`H ${TEST_PAN}`], rows: [[`Card ${TEST_PAN}`, 'Order 12345']] }],
     };
     const out = redactStructureValues(structure);
     expect(JSON.stringify(out)).not.toContain('Synthetic Name');
@@ -100,6 +109,7 @@ describe('protected page redaction', () => {
     expect(out.forms[0].fields.every(field => field.valueRedacted === true)).toBe(true);
     expect(out.forms[0].fields[1].options).toEqual([{ label: '03', value: '03' }]);
     expect(redactStructureValues(null)).toBeNull();
-    expect(JSON.stringify(redactTableRows({ rows: [[TEST_PAN]] }))).not.toContain(TEST_PAN);
+    expect(JSON.stringify(redactTableRows({ fields: [TEST_PAN], rows: [[TEST_PAN]] }))).not.toContain(TEST_PAN);
+    expect(JSON.stringify(redactStructureValues({ forms: [], tables: [{ rows: [['Nickname: Shadow']] }] }, ['Shadow']))).not.toContain('Shadow');
   });
 });

@@ -16,6 +16,9 @@ describe('snapshots after protected entry never return the written value', () =>
     merchant = createServer((req, res) => {
       res.setHeader('Content-Type', 'text/html');
       res.end(`<form><label>Card number <input id="pan"></label><label>Nickname <input id="nick"></label>
+        <button type="button" aria-labelledby="nick">x</button>
+        <table><thead><tr><th>Mirror</th></tr></thead><tbody><tr><td id="mirror"></td></tr></tbody></table>
+        <script>document.getElementById('pan').addEventListener('input', e => { document.getElementById('mirror').textContent = 'Card ' + e.target.value; });</script>
         <select aria-label="Month" id="month"><option>01</option><option>03</option></select></form>`);
     });
     merchantOrigin = await listen(merchant);
@@ -37,9 +40,11 @@ describe('snapshots after protected entry never return the written value', () =>
       expect(typed).toEqual({ ok: true, filled: true, kind: 'text' });
 
       const after = await client.getSnapshot(tabId, { includeScreenshot: true });
+      const actionables = await client.request('GET', `/tabs/${tabId}/actionables?userId=${encodeURIComponent(client.userId)}`);
+      const legacy = await client.request('GET', `/snapshot?userId=${encodeURIComponent(client.userId)}&targetId=${tabId}`);
       expect(after.screenshot?.mimeType).toBe('image/png');
       const ax = await client.request('GET', `/tabs/${tabId}/ax?userId=${encodeURIComponent(client.userId)}`);
-      for (const body of [after, ax]) {
+      for (const body of [after, ax, actionables, legacy]) {
         const text = JSON.stringify(body);
         expect(text).not.toContain(TEST_PAN);
         expect(text).not.toContain('visible-before');
