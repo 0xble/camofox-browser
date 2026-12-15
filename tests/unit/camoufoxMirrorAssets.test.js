@@ -66,6 +66,18 @@ describe('camoufox-mirror-assets.sh', () => {
     expect(rows.filter(([kind]) => kind === 'archive')).toHaveLength(6);
   });
 
+  test('accepts a release without an upstream manifest', () => {
+    const { status, rows } = run(release({ assets: release().assets.filter((a) => a.name !== 'manifest.json') }));
+    expect(status).toBe(0);
+    expect(rows.map(([kind]) => kind)).toEqual(Array(6).fill('archive'));
+  });
+
+  test.each(['lin.i686', 'mac.i686', 'win.arm64'])('rejects the unbuilt %s platform', (platform) => {
+    const { status, stderr } = run(release({ assets: [...release().assets, asset('v159.0-beta.48', `camoucat-159.0-beta.48-${platform}.zip`)] }));
+    expect(status).not.toBe(0);
+    expect(stderr).toMatch(/Unexpected upstream asset name/);
+  });
+
   test.each([
     ['no browser archives', release({ assets: [asset('v159.0-beta.48', 'manifest.json')] }), /No browser archives/],
     ['an unrelated binary', release({ assets: [...release().assets, asset('v159.0-beta.48', 'fonts-bundle-v4.tar.xz')] }), /Unexpected upstream asset name/],
@@ -78,6 +90,8 @@ describe('camoufox-mirror-assets.sh', () => {
     ['a zero size', release({ assets: [asset('v159.0-beta.48', 'camoucat-159.0-beta.48-lin.arm64.zip', { size: 0 })] }), /has no size/],
     ['a foreign download URL', release({ assets: [asset('v159.0-beta.48', 'camoucat-159.0-beta.48-lin.arm64.zip', { browser_download_url: 'https://example.com/camoucat-159.0-beta.48-lin.arm64.zip' })] }), /downloads from/],
     ['an oversized release', release({ assets: [asset('v159.0-beta.48', 'camoucat-159.0-beta.48-lin.arm64.zip', { size: 11 * 1024 ** 3 })] }), /10 GiB safety limit/],
+    ['a newline in a name', release({ assets: [asset('v159.0-beta.48', 'camoucat-159.0-beta.48-lin.arm64.zip\n')] }), /Unsafe upstream asset name/],
+    ['a newline in a digest', release({ assets: [asset('v159.0-beta.48', 'camoucat-159.0-beta.48-lin.arm64.zip', { digest: `sha256:${'a'.repeat(64)}\n` })] }), /no sha256 digest/],
     ['an unexpected tag', release({ tag: 'font-bundle-v4', assets: [asset('font-bundle-v4', 'camoucat-font-bundle-v4-lin.arm64.zip')] }), /Unexpected release tag/],
   ])('rejects %s', (_label, releaseJson, message) => {
     const { status, stderr, rows } = run(releaseJson);

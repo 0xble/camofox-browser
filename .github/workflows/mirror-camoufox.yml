@@ -16,8 +16,8 @@ jobs:
       contents: write # creates the camoufox-backup-* mirror release in this repository
     env:
       GH_TOKEN: ${{ github.token }}
-      # Upstream renamed daijro/camoufox to daijro/camoucat. The repository id
-      # pins the identity so a recreated repository under either name is refused.
+      # Upstream renamed daijro/camoufox to daijro/camoucat (same repository id).
+      # Releases are read by id; download URLs must still be under this name.
       UPSTREAM_REPOSITORY: daijro/camoucat
       UPSTREAM_REPOSITORY_ID: '834082440'
     steps:
@@ -31,13 +31,9 @@ jobs:
         run: |
           set -euo pipefail
 
-          repository_id=$(gh api "repos/${UPSTREAM_REPOSITORY}" --jq '.id')
-          if [[ "$repository_id" != "$UPSTREAM_REPOSITORY_ID" ]]; then
-            echo "${UPSTREAM_REPOSITORY} has id ${repository_id}, expected ${UPSTREAM_REPOSITORY_ID}." >&2
-            exit 1
-          fi
-
-          gh api "repos/${UPSTREAM_REPOSITORY}/releases/latest" > upstream-release.json
+          # Fetch by id so the metadata, sizes and digests come from the pinned
+          # repository even if its name is later reassigned.
+          gh api "repositories/${UPSTREAM_REPOSITORY_ID}/releases/latest" > upstream-release.json
 
           source_id=$(jq -er '.id | tostring' upstream-release.json)
           source_tag=$(jq -er '.tag_name' upstream-release.json)
@@ -46,7 +42,7 @@ jobs:
 
           scripts/camoufox-mirror-assets.sh upstream-release.json "$UPSTREAM_REPOSITORY" > upstream-assets.tsv
           asset_count=$(awk -F '\t' '$1 == "archive"' upstream-assets.tsv | wc -l | tr -d '[:space:]')
-          total_bytes=$(awk -F '\t' '$1 == "archive" { total += $4 } END { printf "%d", total }' upstream-assets.tsv)
+          total_bytes=$(awk -F '\t' '$1 == "archive" { total += $4 } END { printf "%.0f", total }' upstream-assets.tsv)
 
           echo "source_id=${source_id}" >> "$GITHUB_OUTPUT"
           echo "source_tag=${source_tag}" >> "$GITHUB_OUTPUT"
@@ -114,7 +110,10 @@ jobs:
 
           (
             cd "$assets_dir"
-            sha256sum ./*.zip ./upstream-manifest.json > SHA256SUMS
+            sha256sum ./*.zip > SHA256SUMS
+            if [[ -f upstream-manifest.json ]]; then
+              sha256sum ./upstream-manifest.json >> SHA256SUMS
+            fi
           )
 
           jq \
@@ -152,7 +151,7 @@ jobs:
           This is an availability backup. Verify the archive against \`SHA256SUMS\` before use.
 
           - Mirrored archives: ${ASSET_COUNT}
-          - Total source size: ${TOTAL_BYTES} bytes
+          - Total archive size: ${TOTAL_BYTES} bytes
           EOF
 
       - name: Publish backup release
