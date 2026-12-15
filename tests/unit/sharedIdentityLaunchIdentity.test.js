@@ -7,7 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 const launchPath = jest.fn();
 jest.unstable_mockModule('camoufox-js/dist/pkgman.js', () => ({ INSTALL_DIR: os.tmpdir(), launchPath }));
-const { PENDING_ACTIVATION_FILE, launchSharedIdentityContext, resolveBrowserExecutable, prepareEphemeralBrowser } = await import('../../lib/shared-identity-launch.js');
+const { PENDING_ACTIVATION_FILE, launchSharedIdentityContext, resolveBrowserExecutable, prepareEphemeralBrowser, applyBrowserLaunchHooks } = await import('../../lib/shared-identity-launch.js');
 import { loadConfig } from '../../lib/config.js';
 
 const directIdentity = { locale: 'en-US', timezoneId: 'America/Los_Angeles' };
@@ -158,6 +158,56 @@ describe('shared identity persistent launch identity', () => {
     expect(restarted.external).not.toBe(first.external);
     expect(restarted.selected).toBe(await fs.realpath(engines[1]));
     expect(await fs.realpath(restarted.launchPath)).toBe(await fs.realpath(engines[1]));
+  });
+
+  const makeMacApp = async root => {
+    const contents = path.join(root, 'Browser.app', 'Contents');
+    await fs.mkdir(path.join(contents, 'MacOS'), { recursive: true });
+    await fs.mkdir(path.join(contents, 'Resources'));
+    await fs.writeFile(path.join(contents, 'Resources', 'properties.json'), '{}');
+    await fs.writeFile(path.join(root, 'version.json'), '{}');
+    await fs.writeFile(path.join(contents, 'MacOS', 'browser'), '', { mode: 0o755 });
+    return path.join(contents, 'MacOS', 'browser');
+  };
+
+  test('a retargeted macOS app symlink prepares the new bundle with an unchanged cache', async () => {
+    if (os.platform() !== 'darwin') return;
+    const [a, b] = await Promise.all(['a', 'b'].map(name => makeMacApp(path.join(profile, name))));
+    const paired = await makeMacApp(path.join(profile, 'paired'));
+    await fs.symlink(path.join(profile, 'a'), path.join(profile, 'current'));
+    const config = {
+      camoufoxExecutablePath: path.join(profile, 'current', 'Browser.app', 'Contents', 'MacOS', 'browser'),
+      camoufoxCacheDir: path.join(profile, 'cache'),
+      sharedIdentityExecutables: new Map([['id1', paired]]),
+    };
+    const first = await prepareEphemeralBrowser(config);
+    expect(first.launchPath).toBe(await fs.realpath(a));
+    await fs.rm(path.join(profile, 'current'));
+    await fs.symlink(path.join(profile, 'b'), path.join(profile, 'current'));
+    const restarted = await prepareEphemeralBrowser(config, first.external);
+    expect(restarted.external).not.toBe(first.external);
+    expect(restarted.launchPath).toBe(await fs.realpath(b));
+    await expect(fs.access(path.join(path.dirname(b), 'properties.json'))).resolves.toBeUndefined();
+  });
+
+  test('a macOS app launches the checked engine, not its retargetable symlink', async () => {
+    if (os.platform() !== 'darwin') return;
+    const engine = await makeMacApp(path.join(profile, 'a'));
+    const paired = await makeMacApp(path.join(profile, 'paired'));
+    await fs.symlink(path.join(profile, 'a'), path.join(profile, 'current'));
+    const config = {
+      camoufoxExecutablePath: path.join(profile, 'current', 'Browser.app', 'Contents', 'MacOS', 'browser'),
+      camoufoxCacheDir: path.join(profile, 'cache'),
+      sharedIdentityExecutables: new Map([['id1', paired]]),
+    };
+    const { launchPath: checked } = await prepareEphemeralBrowser(config);
+    expect(checked).toBe(await fs.realpath(engine));
+    // Retarget onto the paired app between preparation and launch.
+    await fs.rm(path.join(profile, 'current'));
+    await fs.symlink(path.join(profile, 'paired'), path.join(profile, 'current'));
+    const options = { executablePath: config.camoufoxExecutablePath };
+    await applyBrowserLaunchHooks(options, { emitAsync: async () => {} }, checked);
+    expect(options.executablePath).toBe(await fs.realpath(engine));
   });
 
   test('a retargeted symlink onto the paired app is rejected even with a cached preparation', async () => {
