@@ -16,13 +16,26 @@ jobs:
       contents: write # creates the camoufox-backup-* mirror release in this repository
     env:
       GH_TOKEN: ${{ github.token }}
-      UPSTREAM_REPOSITORY: daijro/camoufox
+      # Upstream renamed daijro/camoufox to daijro/camoucat. The repository id
+      # pins the identity so a recreated repository under either name is refused.
+      UPSTREAM_REPOSITORY: daijro/camoucat
+      UPSTREAM_REPOSITORY_ID: '834082440'
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
       - name: Fetch and verify latest upstream release metadata
         id: upstream
         shell: bash
         run: |
           set -euo pipefail
+
+          repository_id=$(gh api "repos/${UPSTREAM_REPOSITORY}" --jq '.id')
+          if [[ "$repository_id" != "$UPSTREAM_REPOSITORY_ID" ]]; then
+            echo "${UPSTREAM_REPOSITORY} has id ${repository_id}, expected ${UPSTREAM_REPOSITORY_ID}." >&2
+            exit 1
+          fi
 
           gh api "repos/${UPSTREAM_REPOSITORY}/releases/latest" > upstream-release.json
 
@@ -30,19 +43,10 @@ jobs:
           source_tag=$(jq -er '.tag_name' upstream-release.json)
           source_url=$(jq -er '.html_url' upstream-release.json)
           mirror_tag="camoufox-backup-${source_id}"
-          asset_count=$(jq '[.assets[] | select(.name | test("^camoufox-[A-Za-z0-9._-]+\\.zip$"))] | length' upstream-release.json)
-          total_bytes=$(jq '[.assets[] | select(.name | test("^camoufox-[A-Za-z0-9._-]+\\.zip$")) | .size] | add // 0' upstream-release.json)
 
-          if [[ "$asset_count" -eq 0 ]]; then
-            echo "No Camoufox zip assets found in upstream release ${source_tag}." >&2
-            exit 1
-          fi
-
-          # Keep a malformed upstream release from exhausting the hosted runner.
-          if [[ "$total_bytes" -gt $((10 * 1024 * 1024 * 1024)) ]]; then
-            echo "Upstream assets total ${total_bytes} bytes, above the 10 GiB safety limit." >&2
-            exit 1
-          fi
+          scripts/camoufox-mirror-assets.sh upstream-release.json "$UPSTREAM_REPOSITORY" > upstream-assets.tsv
+          asset_count=$(awk -F '\t' '$1 == "archive"' upstream-assets.tsv | wc -l | tr -d '[:space:]')
+          total_bytes=$(awk -F '\t' '$1 == "archive" { total += $4 } END { printf "%d", total }' upstream-assets.tsv)
 
           echo "source_id=${source_id}" >> "$GITHUB_OUTPUT"
           echo "source_tag=${source_tag}" >> "$GITHUB_OUTPUT"
@@ -82,30 +86,39 @@ jobs:
           assets_dir=camoufox-assets
           mkdir -p "$assets_dir"
 
-          while IFS=$'\t' read -r name url expected_size; do
-            if [[ ! "$name" =~ ^camoufox-[A-Za-z0-9._-]+\.zip$ ]]; then
-              echo "Unsafe or unexpected upstream asset name: $name" >&2
-              exit 1
+          while IFS=$'\t' read -r kind name url expected_size expected_sha256; do
+            # The upstream manifest.json keeps its build provenance under a name
+            # that cannot collide with this mirror's own manifest.json.
+            target=$name
+            if [[ "$kind" == "upstream-manifest" ]]; then
+              target=upstream-manifest.json
             fi
 
             echo "Downloading $name"
             curl --fail --location --retry 3 --retry-all-errors \
               --proto '=https' --proto-redir '=https' \
-              --output "$assets_dir/$name" "$url"
+              --output "$assets_dir/$target" "$url"
 
-            actual_size=$(wc -c < "$assets_dir/$name" | tr -d '[:space:]')
+            actual_size=$(wc -c < "$assets_dir/$target" | tr -d '[:space:]')
             if [[ "$actual_size" != "$expected_size" ]]; then
               echo "Downloaded size mismatch for $name: expected $expected_size, got $actual_size." >&2
               exit 1
             fi
-          done < <(jq -r '.assets[] | select(.name | test("^camoufox-[A-Za-z0-9._-]+\\.zip$")) | [.name, .browser_download_url, .size] | @tsv' upstream-release.json)
+
+            actual_sha256=$(sha256sum "$assets_dir/$target" | cut -d ' ' -f 1)
+            if [[ "$actual_sha256" != "$expected_sha256" ]]; then
+              echo "Downloaded sha256 mismatch for $name: expected $expected_sha256, got $actual_sha256." >&2
+              exit 1
+            fi
+          done < upstream-assets.tsv
 
           (
             cd "$assets_dir"
-            sha256sum ./*.zip > SHA256SUMS
+            sha256sum ./*.zip ./upstream-manifest.json > SHA256SUMS
           )
 
           jq \
+            --argjson selected "$(cut -f 2 upstream-assets.tsv | jq -R . | jq -s .)" \
             --arg source_repository "$UPSTREAM_REPOSITORY" \
             --arg mirrored_at "$(date --utc +%Y-%m-%dT%H:%M:%SZ)" \
             --arg mirror_tag "$MIRROR_TAG" \
@@ -122,8 +135,14 @@ jobs:
               mirroredAt: $mirrored_at,
               assets: [
                 .assets[]
-                | select(.name | test("^camoufox-[A-Za-z0-9._-]+\\.zip$"))
-                | {name, size, sourceUrl: .browser_download_url}
+                | select(.name as $name | $selected | index($name))
+                | {
+                    name,
+                    mirrorName: (if .name == "manifest.json" then "upstream-manifest.json" else .name end),
+                    size,
+                    sha256: (.digest | ltrimstr("sha256:")),
+                    sourceUrl: .browser_download_url
+                  }
               ]
             }' upstream-release.json > "$assets_dir/manifest.json"
 

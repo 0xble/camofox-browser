@@ -18,6 +18,12 @@ remote; `upstream` is fetch-only and must never receive pushes. The upstream MIT
 - CI tests the deployed engine, not upstream's latest: `scripts/ci-install-camoufox.sh`
   installs the checksummed Camoufox build from this fork's `camoufox-backup-*`
   mirror release. Change that pin together with the deployed engine pin.
+- `mirror-camoufox.yml` backs up upstream's latest release daily. Upstream
+  renamed to `daijro/camoucat` (repository id 834082440) in v159.0-beta.45, so
+  archives are `camoucat-*.zip` from then on. `scripts/camoufox-mirror-assets.sh`
+  accepts either prefix only for the release's own version and known platforms,
+  requires each asset's upstream sha256, and keeps upstream's `manifest.json` as
+  `upstream-manifest.json`. Mirroring a release does not change the engine pin.
 - `agenthook-notify.yml` secrets are optional; the fork has no agenthook
   configuration, so notification is skipped instead of failing its callers.
 
