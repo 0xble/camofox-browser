@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
 import fs from 'node:fs/promises';
 import { testMainDisplay, withWindowConfig } from '../helpers/sharedLaunchGeometry.js';
-import { readFileSync } from 'node:fs';
+import { readFileSync, rmSync, symlinkSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -208,6 +208,31 @@ describe('shared identity persistent launch identity', () => {
     const options = { executablePath: config.camoufoxExecutablePath };
     await applyBrowserLaunchHooks(options, { emitAsync: async () => {} }, checked);
     expect(options.executablePath).toBe(await fs.realpath(engine));
+  });
+
+  test('a symlink retargeted onto the paired app during the checks leaves it untouched', async () => {
+    if (os.platform() !== 'darwin') return;
+    const engine = await makeMacApp(path.join(profile, 'a'));
+    const paired = await makeMacApp(path.join(profile, 'paired'));
+    const current = path.join(profile, 'current');
+    await fs.symlink(path.join(profile, 'a'), current);
+    // The paired-executable checks iterate this map after the default resolved,
+    // so retargeting here lands between resolution and preparation.
+    class RetargetingMap extends Map {
+      values() {
+        rmSync(current);
+        symlinkSync(path.join(profile, 'paired'), current);
+        return super.values();
+      }
+    }
+    const config = {
+      camoufoxExecutablePath: path.join(current, 'Browser.app', 'Contents', 'MacOS', 'browser'),
+      camoufoxCacheDir: path.join(profile, 'cache'),
+      sharedIdentityExecutables: new RetargetingMap([['id1', paired]]),
+    };
+    const { launchPath } = await prepareEphemeralBrowser(config);
+    expect(launchPath).toBe(await fs.realpath(engine));
+    expect(await fs.readdir(path.dirname(paired))).toEqual(['browser']);
   });
 
   test('a retargeted symlink onto the paired app is rejected even with a cached preparation', async () => {
