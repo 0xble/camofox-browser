@@ -1,5 +1,6 @@
 import path from 'path';
 import fs from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
@@ -35,6 +36,20 @@ async function waitForServer(port, maxRetries = 30, interval = 1000, { signal, r
     }
   }
   throw new Error(`Server failed to start on port ${port} after ${maxRetries} attempts`);
+}
+
+// Let the OS choose a free loopback port. A random pick can land in a range
+// Windows reserves (netsh excludedportrange, e.g. 49xxx on hosted runners),
+// where listen fails with EACCES even though nothing else holds the port.
+async function freeLoopbackPort() {
+  const probe = net.createServer();
+  await new Promise((resolve, reject) => {
+    probe.once('error', reject);
+    probe.listen(0, '127.0.0.1', resolve);
+  });
+  const { port } = probe.address();
+  await new Promise(resolve => probe.close(resolve));
+  return port;
 }
 
 async function startServer(port = 0, extraEnv = {}) {
@@ -107,7 +122,7 @@ async function withFreshServer(run) {
   let proc;
   try {
     const cfg = loadConfig();
-    const port = Math.floor(41000 + Math.random() * 9000);
+    const port = await freeLoopbackPort();
     // Match globalSetup's isolation: reuse only the installed engine and display.
     proc = launchServer({
       pluginDir: path.join(__dirname, '../..'),
