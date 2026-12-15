@@ -22,7 +22,7 @@ describe('evaluate route error handling', () => {
     const start = serverSource.indexOf("app.post('/tabs/:tabId/evaluate'");
     expect(start).toBeGreaterThan(-1);
     const section = serverSource.slice(start, serverSource.indexOf('\napp.', start + 1));
-    expect(section).toContain('handleRouteError(err, req, res)');
+    expect(section).toContain('handleRouteError(err, req, res, {}, { shown })');
     expect(section).not.toContain('res.status(500)');
   });
 
@@ -37,7 +37,7 @@ describe('evaluate route error handling', () => {
     const start = serverSource.indexOf("app.post('/tabs/:tabId/evaluate'");
     const section = serverSource.slice(start, serverSource.indexOf('\napp.', start + 1));
     expect(section).not.toContain('destroyTimedOutTab');
-    expect(section).toContain('handleRouteError(err, req, res)');
+    expect(section).toContain('handleRouteError(err, req, res, {}, { shown })');
   });
 
   test('the idle reapers spare a tab while an evaluate runs', () => {

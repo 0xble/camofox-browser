@@ -427,12 +427,14 @@ function safeError(err) {
   return err.message;
 }
 
-function sendError(res, err, extraFields = {}) {
+// `shown` is what leaves the server (message, Sentry); `err` decides status,
+// code and recovery. They differ only for a page holding protected input.
+function sendError(res, err, extraFields = {}, shown = err) {
   const status = browserErrorStatus(err) || 500;
   const code = browserErrorCode(err);
   const recovery = browserErrorRecovery(err);
   const body = {
-    error: safeError(err),
+    error: safeError(shown),
     retryable: isRetryableBrowserError(err),
     ...extraFields,
   };
@@ -443,7 +445,7 @@ function sendError(res, err, extraFields = {}) {
   if (status >= 500 && !err.statusCode && !recovery) {
     const req = res.req;
     const userId = req?.query?.userId || req?.body?.userId;
-    sentryCaptureException(err, {
+    sentryCaptureException(shown, {
       path: req?.originalUrl,
       route: req?.route?.path,
       method: req?.method,
@@ -2458,14 +2460,14 @@ function isProxyError(err) {
     msg.includes('NS_ERROR_NET_TIMEOUT') || msg.includes('NS_ERROR_UNKNOWN_HOST');
 }
 
-function handleRouteError(err, req, res, extraFields = {}) {
+function handleRouteError(err, req, res, extraFields = {}, { shown = err } = {}) {
   const failureType = classifyError(err);
   const action = actionFromReq(req);
   failuresTotal.labels(failureType, action).inc();
   // These paths already contained the failure. Do not reinterpret their
   // original timeout/closed-context text as permission to destroy a session.
   if (err.code === 'handoff_unavailable' || err.code === 'shared_page_unavailable' || err.code === 'request_timeout' || err.code === 'identity_transition_timeout') {
-    return sendError(res, err, extraFields);
+    return sendError(res, err, extraFields, shown);
   }
 
   const userId = req.body?.userId || req.query?.userId;
@@ -2495,7 +2497,7 @@ function handleRouteError(err, req, res, extraFields = {}) {
     tabHealth: foundForContext?.tabState?.healthTracker?.snapshot?.(),
   };
   if (tabId) {
-    pluginEvents.emit('tab:error', { userId, tabId, error: err, ...sentryContext });
+    pluginEvents.emit('tab:error', { userId, tabId, error: shown, ...sentryContext });
   }
   if (isPageCrashedError(err)) {
     if (foundForContext) destroyTab(sessions.get(normalizeUserId(userId)), tabId, 'page_crashed', userId);
@@ -2546,7 +2548,7 @@ function handleRouteError(err, req, res, extraFields = {}) {
   // Destroy the user's session so the next request gets a fresh context with a new proxy.
   if (isProxyError(err) && proxyPool?.canRotateSessions && userId) {
     log('warn', 'proxy error detected, destroying user session for fresh proxy on next request', {
-      action, userId, error: err.message,
+      action, userId, error: shown.message,
     });
     browserRestartsTotal.labels('proxy_error').inc();
     destroySession(userId).catch(() => {});
@@ -2558,7 +2560,7 @@ function handleRouteError(err, req, res, extraFields = {}) {
   // the existing session (and its tabs) available for the retry.
   if (isTimeoutError(err) && err.code !== 'new_page_timeout' && userId && NAVIGATION_TIMEOUT_ACTIONS.has(action)) {
     log('warn', 'navigation timeout — preserving session and tab', {
-      action, userId, error: err.message,
+      action, userId, error: shown.message,
     });
   }
   // Lock queue timeout means the tab may be unresponsive, but the shared
@@ -2597,7 +2599,7 @@ function handleRouteError(err, req, res, extraFields = {}) {
       if (ts.consecutiveFailures === 3) {
         const _proxyErr = classifyProxyError(err?.message);
         reporter.reportHang(action, req.startTime ? Date.now() - req.startTime : 0, {
-          error: err,
+          error: shown,
           healthSnapshot: ts.healthTracker ? ts.healthTracker.snapshot() : undefined,
           healthTracker: ts.healthTracker || null,
           resourceOpts: _resourceOpts(),
@@ -2618,7 +2620,7 @@ function handleRouteError(err, req, res, extraFields = {}) {
       }
     }
   }
-  sendError(res, err, extraFields);
+  sendError(res, err, extraFields, shown);
 }
 
 function destroyTab(session, tabId, reason, userId) {
@@ -8510,15 +8512,15 @@ app.post('/tabs/:tabId/evaluate', express.json({ limit: CONFIG.evaluateMaxBodySi
       return res.status(409).json({ error: 'Protected evaluation refused or failed; rediscover before retrying.', code: 'payment_frame_binding' });
     }
     const evalPage = sessions.get(normalizeUserId(req.body?.userId)) && findTab(sessions.get(normalizeUserId(req.body?.userId)), req.params.tabId)?.tabState?.page;
-    // A page exception can quote a protected field. Without querying the
-    // page again, server-coded errors pass through and any other message is
-    // replaced by a fixed one for its class, before the log, the tab:error
-    // event or the response.
-    if (isProtectedPage(evalPage)) err = protectedPageError(err);
-    log('error', 'evaluate failed', { reqId: req.reqId, tabId: req.params.tabId, error: err.message });
+    // A page exception can quote a protected field. Routing (status, code,
+    // tab and session cleanup) uses the original error; everything that
+    // leaves the server (log, tab:error, hang report, Sentry, response
+    // message) uses a page-free copy. The page is not queried again.
+    const shown = isProtectedPage(evalPage) ? protectedPageError(err) : err;
+    log('error', 'evaluate failed', { reqId: req.reqId, tabId: req.params.tabId, error: shown.message });
     // A timeout keeps the tab but holds its lock until the
     // script settles: operation_timeout, then tab_busy for queued work (CAMOFOX-006).
-    handleRouteError(err, req, res);
+    handleRouteError(err, req, res, {}, { shown });
   }
 });
 
