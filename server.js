@@ -6766,7 +6766,7 @@ app.post('/tabs/:tabId/upload', parseUploadBody, async (req, res) => {
  *               mode:
  *                 type: string
  *                 enum: [fill, keyboard, protected]
- *                 description: fill (default; a native select chooses its matching option), keyboard (real key events), or protected for vault-sourced text into one ref. Protected requires merchantOrigin and no selector or submit; the top-level page must be that exact origin and the ref's document must be it or an allowed payment-processor frame reached only through processor frames. It is refused in traced contexts, never emits an event or logs the text, sanitizes errors, and returns only whether the field now holds the value.
+ *                 description: fill (default; a native select chooses its matching option), keyboard (real key events), or protected for vault-sourced text into one ref. Protected requires merchantOrigin and no selector or submit; the top-level page must be that exact origin and the ref's document must be it or an allowed payment-processor frame reached only through processor frames, or lie on a processor frame chain pinned to that exact merchant. It is refused in traced contexts, never emits an event or logs the text, sanitizes errors, and returns only whether the field now holds the value.
  *               merchantOrigin:
  *                 type: string
  *                 description: Required for mode=protected. Exact top-level origin the caller verified.
