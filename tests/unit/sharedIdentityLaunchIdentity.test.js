@@ -235,6 +235,33 @@ describe('shared identity persistent launch identity', () => {
     expect(await fs.readdir(path.dirname(paired))).toEqual(['browser']);
   });
 
+  test('an app-shaped override over a non-bundle engine is refused before any write', async () => {
+    if (os.platform() !== 'darwin') return;
+    const engine = path.join(profile, 'flat', 'camoufox-bin');
+    await fs.mkdir(path.dirname(engine), { recursive: true });
+    await fs.writeFile(engine, '', { mode: 0o755 });
+    const paired = await makeMacApp(path.join(profile, 'paired'));
+    const current = path.join(profile, 'current');
+    const macos = path.join(current, 'Browser.app', 'Contents', 'MacOS');
+    await fs.mkdir(macos, { recursive: true });
+    await fs.symlink(engine, path.join(macos, 'browser'));
+    // Retarget the app directory onto the paired bundle during the checks.
+    class RetargetingMap extends Map {
+      values() {
+        rmSync(current, { recursive: true });
+        symlinkSync(path.join(profile, 'paired'), current);
+        return super.values();
+      }
+    }
+    const config = {
+      camoufoxExecutablePath: path.join(macos, 'browser'),
+      camoufoxCacheDir: path.join(profile, 'cache'),
+      sharedIdentityExecutables: new RetargetingMap([['id1', paired]]),
+    };
+    await expect(prepareEphemeralBrowser(config)).rejects.toThrow('app bundle path');
+    expect(await fs.readdir(path.dirname(paired))).toEqual(['browser']);
+  });
+
   test('a retargeted symlink onto the paired app is rejected even with a cached preparation', async () => {
     const bundle = path.join(profile, 'bundle');
     await fs.mkdir(path.join(bundle, 'fontconfig'), { recursive: true });
