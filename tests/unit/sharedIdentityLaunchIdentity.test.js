@@ -286,7 +286,7 @@ describe('shared identity persistent launch identity', () => {
       camoufoxExecutablePath: configured, camoufoxCacheDir: cacheDir,
       sharedIdentityExecutables: new RetargetingMap([['id1', paired]]),
     };
-    const result = await prepareEphemeralBrowser(config).catch(error => error);
+    const result = await prepareEphemeralBrowser(config);
     const realPaired = await fs.realpath(paired);
     const links = [];
     const walk = async dir => {
@@ -297,9 +297,10 @@ describe('shared identity persistent launch identity', () => {
       }
     };
     await walk(cacheDir);
-    if (!(result instanceof Error)) await walk(path.dirname(result.launchPath));
+    await walk(path.dirname(result.launchPath));
+    expect(links.length).toBeGreaterThan(0);
     for (const link of links) expect(await fs.realpath(link)).not.toBe(realPaired);
-    if (!(result instanceof Error)) expect(await fs.realpath(result.launchPath)).toBe(await fs.realpath(engine));
+    expect(await fs.realpath(result.launchPath)).toBe(await fs.realpath(engine));
   });
 
   test('a retargeted symlink onto the paired app is rejected even with a cached preparation', async () => {
