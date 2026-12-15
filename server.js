@@ -3712,7 +3712,10 @@ async function extractSerpSnapshot(page) {
 // through unchanged.
 async function protectedView(page, body) {
   if (!isProtectedPage(page)) return body;
-  return scrubDeep(body, await liveFieldValues(page));
+  // Structure can be captured before a write marks the page (the legacy
+  // /snapshot route reads it outside the tab lock), so redact it here too.
+  const view = body && typeof body === 'object' && body.structure ? { ...body, structure: redactStructureValues(body.structure) } : body;
+  return scrubDeep(view, await liveFieldValues(page));
 }
 
 // Cached snapshot text, re-redacted on read when the page is now protected
@@ -7932,7 +7935,7 @@ app.get('/tabs/:tabId/links', async (req, res) => {
       };
     });
     
-    res.json(result);
+    res.json(await protectedView(tabState.page, result));
   } catch (err) {
     log('error', 'links failed', { reqId: req.reqId, error: err.message });
     handleRouteError(err, req, res);
@@ -9863,7 +9866,7 @@ app.get('/snapshot', async (req, res) => {
     
     annotatedYaml = await cachedSnapshotText(tabState.page, annotatedYaml);
     tabState.lastSnapshot = annotatedYaml;
-    tabState.lastStructure = structure;
+    tabState.lastStructure = isProtectedPage(tabState.page) ? redactStructureValues(structure) : structure;
     if (annotatedYaml) snapshotBytes.labels('full').observe(Buffer.byteLength(annotatedYaml, 'utf8'));
     const win = windowSnapshot(annotatedYaml, 0);
 

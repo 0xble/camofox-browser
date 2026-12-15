@@ -68,14 +68,14 @@ describe('protected page redaction', () => {
     const body = {
       snapshot: `- button "Use card ${TEST_PAN}" [e2]\n- paragraph: Order 12345 total`,
       actionables: [{ ref: 'e2', label: 'Code ABC-777-XYZ', role: 'button' }],
-      screenshot: { data: 'unchanged-base64' },
+      screenshot: { data: 'unchanged-base64', mimeType: 'image/png' },
       refsCount: 3,
     };
     const out = scrubDeep(body, ['ABC-777-XYZ']);
     expect(JSON.stringify(out)).not.toContain(TEST_PAN);
     expect(JSON.stringify(out)).not.toContain('ABC-777-XYZ');
     expect(out.snapshot).toContain('Order 12345 total');
-    expect(out.screenshot).toEqual({ data: 'unchanged-base64' });
+    expect(out.screenshot).toEqual({ data: 'unchanged-base64', mimeType: 'image/png' });
     expect(out.refsCount).toBe(3);
   });
 
@@ -111,5 +111,23 @@ describe('protected page redaction', () => {
     expect(redactStructureValues(null)).toBeNull();
     expect(JSON.stringify(redactTableRows({ fields: [TEST_PAN], rows: [[TEST_PAN]] }))).not.toContain(TEST_PAN);
     expect(JSON.stringify(redactStructureValues({ forms: [], tables: [{ rows: [['Nickname: Shadow']] }] }, ['Shadow']))).not.toContain('Shadow');
+  });
+  test('a property named screenshot that is not an image payload is still scrubbed', () => {
+    const out = scrubDeep({ data: { screenshot: `card ${TEST_PAN}` } });
+    expect(JSON.stringify(out)).not.toContain(TEST_PAN);
+  });
+
+  test('a card number coerced to a number is redacted, ordinary numbers are kept', () => {
+    const out = scrubDeep({ data: { card: Number(TEST_PAN.replace(/\D/g, '')), total: 12345 }, refsCount: 3 });
+    expect(out.data.card).toBe(REDACTED_VALUE);
+    expect(out.data.total).toBe(12345);
+    expect(out.refsCount).toBe(3);
+  });
+
+  test('listbox option selection is removed (native multi-select and sized select)', () => {
+    const raw = ['- listbox \"Expiry month\":', '  - option \"01\"', '  - option \"03\" [selected]', '- button \"Pay\"'].join('\n');
+    const out = redactAriaValues(raw);
+    expect(out).not.toContain('[selected]');
+    expect(out).toContain('- button \"Pay\"');
   });
 });

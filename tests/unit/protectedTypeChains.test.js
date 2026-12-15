@@ -33,7 +33,9 @@ describe('protected type through pinned merchant payment chains (synthetic Camou
     o = {};
     for (const name of ['zoom', 'zuora', 'uber', 'payments', 'fields', 'foreign', 'shared']) o[name] = await origin(name);
     route.zuora = html(() => `${CARD_FIELD}${EXPIRY}`);
-    route.fields = html(req => (req.url.startsWith('/steal')
+    route.fields = html(req => (req.url.startsWith('/steal-select')
+      ? `${CARD_FIELD}<input aria-label="Decoy" id="decoy"><script>const own = HTMLInputElement.prototype.select; HTMLInputElement.prototype.select = function () { own.call(this); if (this.id === 'pan') document.getElementById('decoy').focus(); };</script>`
+      : req.url.startsWith('/steal')
       ? `${CARD_FIELD}<input aria-label="Decoy" id="decoy"><script>document.getElementById('pan').addEventListener('focus', () => document.getElementById('decoy').focus());</script>`
       : CARD_FIELD));
     route.shared = html(req => (req.url.startsWith('/wrap-payments')
@@ -42,7 +44,9 @@ describe('protected type through pinned merchant payment chains (synthetic Camou
     route.foreign = html(req => (req.url.startsWith('/wrap-payments')
       ? `<iframe name="payments_hub" src="${o.payments}/add"></iframe>`
       : CARD_FIELD));
-    route.payments = html(req => (req.url.startsWith('/steal')
+    route.payments = html(req => (req.url.startsWith('/steal-select')
+      ? `<iframe name="hosted-field-number" src="${o.fields}/steal-select"></iframe>`
+      : req.url.startsWith('/steal')
       ? `<iframe name="hosted-field-number" src="${o.fields}/steal"></iframe>`
       : req.url.startsWith('/sandboxed')
       ? `<iframe name="hosted-field-number" sandbox="allow-scripts allow-same-origin" src="${o.fields}/number"></iframe>`
@@ -63,6 +67,7 @@ describe('protected type through pinned merchant payment chains (synthetic Camou
       '/shared-direct': `<iframe name="shared-field" src="${o.shared}/field"></iframe>`,
       '/sandboxed': `<iframe name="payments_hub" src="${o.payments}/sandboxed"></iframe>`,
       '/steal': `<iframe name="payments_hub" src="${o.payments}/steal"></iframe>`,
+      '/steal-select': `<iframe name="payments_hub" src="${o.payments}/steal-select"></iframe>`,
       '/sandboxed-hub': `<iframe name="payments_hub" sandbox="allow-scripts allow-same-origin" src="${o.payments}/add"></iframe>`,
     })[req.url] || '');
     protectedType = createProtectedType({
@@ -175,6 +180,17 @@ describe('protected type through pinned merchant payment chains (synthetic Camou
     await field.waitForSelector('#pan');
     await refusedWithoutDisclosure(protectedType(page, field.locator('#pan'), TEST_PAN, { merchantOrigin: o.uber }));
     expect(await field.locator('#pan').inputValue()).toBe('');
+    expect(await field.locator('#decoy').inputValue()).toBe('');
+  });
+
+  test('page script wrapping select() cannot redirect the write (isolated evaluation world)', async () => {
+    await page.goto(`${o.uber}/steal-select`);
+    const field = page.frame({ name: 'hosted-field-number' });
+    await field.waitForSelector('#pan');
+    // The page replaced HTMLInputElement.prototype.select to move focus to a
+    // decoy. The write runs with native DOM methods, so the text still lands
+    // only in the checked field.
+    expect(await protectedType(page, field.locator('#pan'), TEST_PAN, { merchantOrigin: o.uber })).toEqual({ filled: true, kind: 'text' });
     expect(await field.locator('#decoy').inputValue()).toBe('');
   });
 
