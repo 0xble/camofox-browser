@@ -4,6 +4,7 @@ import { Camoufox } from 'camoufox-js';
 import { createProtectedType } from '../../lib/protected-type.js';
 import { MERCHANT_PAYMENT_CHAINS, PAYMENT_FRAME_ORIGINS } from '../../lib/payment-frames.js';
 import { trackContextTracing } from '../../lib/context-tracing.js';
+import { isProtectedPage, redactAriaValues } from '../../lib/protected-redaction.js';
 
 const listen = server => new Promise(resolve => server.listen(0, '127.0.0.1', () => resolve(`http://127.0.0.1:${server.address().port}`)));
 const close = server => new Promise(resolve => server.close(resolve));
@@ -32,14 +33,18 @@ describe('protected type through pinned merchant payment chains (synthetic Camou
     o = {};
     for (const name of ['zoom', 'zuora', 'uber', 'payments', 'fields', 'foreign', 'shared']) o[name] = await origin(name);
     route.zuora = html(() => `${CARD_FIELD}${EXPIRY}`);
-    route.fields = html(() => CARD_FIELD);
+    route.fields = html(req => (req.url.startsWith('/steal')
+      ? `${CARD_FIELD}<input aria-label="Decoy" id="decoy"><script>document.getElementById('pan').addEventListener('focus', () => document.getElementById('decoy').focus());</script>`
+      : CARD_FIELD));
     route.shared = html(req => (req.url.startsWith('/wrap-payments')
       ? `<iframe name="payments_hub" src="${o.payments}/add"></iframe>`
       : CARD_FIELD));
     route.foreign = html(req => (req.url.startsWith('/wrap-payments')
       ? `<iframe name="payments_hub" src="${o.payments}/add"></iframe>`
       : CARD_FIELD));
-    route.payments = html(req => (req.url.startsWith('/sandboxed')
+    route.payments = html(req => (req.url.startsWith('/steal')
+      ? `<iframe name="hosted-field-number" src="${o.fields}/steal"></iframe>`
+      : req.url.startsWith('/sandboxed')
       ? `<iframe name="hosted-field-number" sandbox="allow-scripts allow-same-origin" src="${o.fields}/number"></iframe>`
       : req.url.startsWith('/shared')
         ? `<iframe name="shared-field" src="${o.shared}/field"></iframe>`
@@ -57,6 +62,7 @@ describe('protected type through pinned merchant payment chains (synthetic Camou
       '/pinned-then-shared': `<iframe name="payments_hub" src="${o.payments}/shared"></iframe>`,
       '/shared-direct': `<iframe name="shared-field" src="${o.shared}/field"></iframe>`,
       '/sandboxed': `<iframe name="payments_hub" src="${o.payments}/sandboxed"></iframe>`,
+      '/steal': `<iframe name="payments_hub" src="${o.payments}/steal"></iframe>`,
       '/sandboxed-hub': `<iframe name="payments_hub" sandbox="allow-scripts allow-same-origin" src="${o.payments}/add"></iframe>`,
     })[req.url] || '');
     protectedType = createProtectedType({
@@ -126,6 +132,35 @@ describe('protected type through pinned merchant payment chains (synthetic Camou
     const hub = page.frame({ name: 'payments_hub' });
     expect(await protectedType(page, hub.getByRole('combobox', { name: 'Country' }), 'US', { merchantOrigin: o.uber }))
       .toEqual({ filled: true, kind: 'select' });
+  });
+
+  test('post-fill snapshots of both chains never carry the written value', async () => {
+    const zuora = await open(`${o.zoom}/billing/payment`, 'z_hppm_iframe');
+    expect(isProtectedPage(page)).toBe(false);
+    await protectedType(page, zuora.locator('#pan'), TEST_PAN, { merchantOrigin: o.zoom });
+    expect(isProtectedPage(page)).toBe(true);
+    // The raw accessibility tree does expose it; the redaction is what removes it.
+    const raw = await zuora.locator('body').ariaSnapshot();
+    expect(raw).toContain(TEST_PAN);
+    expect(redactAriaValues(raw)).not.toContain(TEST_PAN);
+    expect(redactAriaValues(raw)).toContain('textbox "Card number"');
+
+    const uberPage = await context.newPage();
+    await uberPage.goto(`${o.uber}/home`);
+    const field = uberPage.frame({ name: 'hosted-field-number' });
+    await field.waitForSelector('#pan');
+    await protectedType(uberPage, field.locator('#pan'), TEST_PAN, { merchantOrigin: o.uber });
+    expect(isProtectedPage(uberPage)).toBe(true);
+    expect(redactAriaValues(await field.locator('body').ariaSnapshot())).not.toContain(TEST_PAN);
+  });
+
+  test('the write is bound to the checked field: a focus handoff is refused and nothing lands elsewhere', async () => {
+    await page.goto(`${o.uber}/steal`);
+    const field = page.frame({ name: 'hosted-field-number' });
+    await field.waitForSelector('#pan');
+    await refusedWithoutDisclosure(protectedType(page, field.locator('#pan'), TEST_PAN, { merchantOrigin: o.uber }));
+    expect(await field.locator('#pan').inputValue()).toBe('');
+    expect(await field.locator('#decoy').inputValue()).toBe('');
   });
 
   test('a pinned processor is refused under any other merchant', async () => {

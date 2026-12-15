@@ -31,7 +31,8 @@ import { createStorageStateExportHandler } from './lib/storage-state.js';
 import { MIN_USABLE_POPUP, POPUP_RESIZE_TARGET, shouldResizePopup } from './lib/popup-sizing.js';
 import { windowSnapshot } from './lib/snapshot.js';
 import { chooseRefsAfterRebuild, iframeSnapshotBudgetMs, markRefsIncomplete, retainedRefsStillAttached } from './lib/snapshot-refs.js';
-import { extractPageStructure, extractTableRows, attachStructureRefs } from './lib/page-structure.js';
+import { extractPageStructure as extractRawPageStructure, extractTableRows, attachStructureRefs } from './lib/page-structure.js';
+import { isProtectedPage, redactAriaValues, redactStructureValues } from './lib/protected-redaction.js';
 import {
   MAX_DOWNLOAD_INLINE_BYTES,
   clearTabDownloads,
@@ -3685,7 +3686,19 @@ function snapshotCandidateFrames(page) {
   });
 }
 
+// Every snapshot, AX and structure read goes through these two wrappers, so a
+// page that received a protected write never returns a field value.
+async function extractPageStructure(page) {
+  const structure = await extractRawPageStructure(page);
+  return isProtectedPage(page) ? redactStructureValues(structure) : structure;
+}
+
 async function getAriaSnapshot(page) {
+  const yaml = await getRawAriaSnapshot(page);
+  return isProtectedPage(page) ? redactAriaValues(yaml) : yaml;
+}
+
+async function getRawAriaSnapshot(page) {
   if (!page || page.isClosed()) {
     return null;
   }
@@ -6766,7 +6779,7 @@ app.post('/tabs/:tabId/upload', parseUploadBody, async (req, res) => {
  *               mode:
  *                 type: string
  *                 enum: [fill, keyboard, protected]
- *                 description: fill (default; a native select chooses its matching option), keyboard (real key events), or protected for vault-sourced text into one ref. Protected requires merchantOrigin and no selector or submit; the top-level page must be that exact origin and the ref's document must be it or an allowed payment-processor frame reached only through processor frames, or lie on a processor frame chain pinned to that exact merchant. It is refused in traced contexts, never emits an event or logs the text, sanitizes errors, and returns only whether the field now holds the value.
+ *                 description: fill (default; a native select chooses its matching option), keyboard (real key events), or protected for vault-sourced text into one ref. Protected requires merchantOrigin and no selector or submit; the top-level page must be that exact origin and the ref's document must be it or an allowed payment-processor frame reached only through processor frames, or lie on a processor frame chain pinned to that exact merchant. The text is written inside the verified element's own document and only while that element holds focus; a focus handoff is refused. It is refused in traced contexts, never emits an event or logs the text, sanitizes errors, and returns only whether the field now holds the value. After any protected write, snapshot, AX and page-structure output for that page (including the tab:snapshot event) carries no form-field values or selected options.
  *               merchantOrigin:
  *                 type: string
  *                 description: Required for mode=protected. Exact top-level origin the caller verified.

@@ -1,0 +1,52 @@
+import { createServer } from 'node:http';
+import { createClient } from '../helpers/client.js';
+import { getSharedEnv } from './sharedEnv.js';
+
+const listen = server => new Promise(resolve => server.listen(0, '127.0.0.1', () => resolve(`http://127.0.0.1:${server.address().port}`)));
+const close = server => new Promise(resolve => server.close(resolve));
+
+// Synthetic test card only (a public processor test number); never a real card.
+const TEST_PAN = '4111111111111111';
+
+describe('snapshots after protected entry never return the written value', () => {
+  let merchant, merchantOrigin, serverUrl;
+
+  beforeAll(async () => {
+    ({ serverUrl } = getSharedEnv());
+    merchant = createServer((req, res) => {
+      res.setHeader('Content-Type', 'text/html');
+      res.end(`<form><label>Card number <input id="pan"></label><label>Nickname <input id="nick"></label>
+        <select aria-label="Month" id="month"><option>01</option><option>03</option></select></form>`);
+    });
+    merchantOrigin = await listen(merchant);
+  });
+  afterAll(() => close(merchant));
+
+  test('snapshot, AX and structure reads redact field values once the page is protected', async () => {
+    const client = createClient(serverUrl);
+    try {
+      const { tabId } = await client.createTab(`${merchantOrigin}/checkout`);
+      // Before any protected write, ordinary values stay visible.
+      await client.type(tabId, { selector: '#nick', text: 'visible-before' });
+      const before = await client.getSnapshot(tabId);
+      expect(before.snapshot).toContain('visible-before');
+
+      const ref = before.snapshot.match(/textbox "Card number" \[(e\d+)\]/)?.[1];
+      expect(ref).toBeDefined();
+      const typed = await client.request('POST', `/tabs/${tabId}/type`, { userId: client.userId, mode: 'protected', ref, text: TEST_PAN, merchantOrigin });
+      expect(typed).toEqual({ ok: true, filled: true, kind: 'text' });
+
+      const after = await client.getSnapshot(tabId);
+      const ax = await client.request('GET', `/tabs/${tabId}/ax?userId=${encodeURIComponent(client.userId)}`);
+      for (const body of [after, ax]) {
+        const text = JSON.stringify(body);
+        expect(text).not.toContain(TEST_PAN);
+        expect(text).not.toContain('visible-before');
+      }
+      expect(after.snapshot).toContain('textbox "Card number"');
+      expect(after.structure.forms[0].fields.every(field => !('value' in field))).toBe(true);
+    } finally {
+      await client.cleanup();
+    }
+  });
+});
