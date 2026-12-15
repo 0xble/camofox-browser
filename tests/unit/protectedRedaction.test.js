@@ -130,8 +130,18 @@ describe('protected page redaction', () => {
     expect(out.data.total).toBe(12345);
     expect(out.refsCount).toBe(3);
     // A leading-zero code read back as a number still matches its field value.
-    expect(scrubDeep({ cvc: 42, other: 7 }, ['042']).cvc).toBe(REDACTED_VALUE);
-    expect(scrubDeep({ cvc: 42, other: 7 }, ['042']).other).toBe(7);
+    expect(scrubDeep({ cvc: 42, other: 7 }, ['042'], { pageNumbers: true }).cvc).toBe(REDACTED_VALUE);
+    expect(scrubDeep({ cvc: 42, other: 7 }, ['042'], { pageNumbers: true }).other).toBe(7);
+  });
+
+  test('a short live value never rewrites refs, counters or longer numbers in a route body', () => {
+    const body = { snapshot: '- textbox "CVC" [e123]: x\n- text: Order 12345, code 123', refsCount: 123, nextOffset: 42 };
+    const out = scrubDeep(body, ['123', '042']);
+    expect(out.snapshot).toContain('[e123]');
+    expect(out.snapshot).toContain('Order 12345');
+    expect(out.snapshot).toContain(`code ${REDACTED_VALUE}`);
+    expect(out.refsCount).toBe(123);
+    expect(out.nextOffset).toBe(42);
   });
 
   test('listbox option selection is removed (native multi-select and sized select)', () => {

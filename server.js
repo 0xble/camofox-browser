@@ -8512,7 +8512,14 @@ app.post('/tabs/:tabId/evaluate', express.json({ limit: CONFIG.evaluateMaxBodySi
     // A page exception can quote a protected field; scrub it before it reaches
     // the log, the tab:error event or the response.
     const evalPage = sessions.get(normalizeUserId(req.body?.userId)) && findTab(sessions.get(normalizeUserId(req.body?.userId)), req.params.tabId)?.tabState?.page;
-    if (isProtectedPage(evalPage)) err = scrubbedError(err, await liveFieldValues(evalPage).catch(() => []));
+    // A timed-out or closed page is not queried again (that could stall the
+    // reply); its Playwright-generated message carries no page value.
+    if (isProtectedPage(evalPage)) {
+      const kind = classifyError(err);
+      const live = kind === 'timeout' || kind === 'dead_context' || err.code === 'request_timeout' ? []
+        : await Promise.race([liveFieldValues(evalPage), new Promise(resolve => setTimeout(resolve, 2000, []))]).catch(() => []);
+      err = scrubbedError(err, live);
+    }
     log('error', 'evaluate failed', { reqId: req.reqId, tabId: req.params.tabId, error: err.message });
     // A timeout keeps the tab but holds its lock until the
     // script settles: operation_timeout, then tab_busy for queued work (CAMOFOX-006).
@@ -8663,7 +8670,7 @@ app.post('/tabs/:tabId/extract', express.json({ limit: '256kb' }), async (req, r
     try {
       const data = extractDeterministic({ schema, refs: tabState.refs });
       log('info', 'extract', { reqId: req.reqId, tabId: req.params.tabId, userId, keys: Object.keys(data) });
-      res.json(await protectedView(tabState.page, { ok: true, data }));
+      res.json(isProtectedPage(tabState.page) ? { ok: true, data: scrubDeep(data, await liveFieldValues(tabState.page), { pageNumbers: true }) } : { ok: true, data });
     } catch (extractErr) {
       log('warn', 'extract failed', { reqId: req.reqId, error: extractErr.message });
       res.status(422).json(await protectedView(tabState.page, { ok: false, error: extractErr.message, snapshot: (await cachedSnapshotText(tabState.page, tabState.lastSnapshot)) || null }));
