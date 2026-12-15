@@ -1,5 +1,5 @@
 import { describe, test, expect } from '@jest/globals';
-import { markProtectedPage, isProtectedPage, redactAriaValues, redactStructureValues, redactTableRows, scrubDeep, scrubbedError, REDACTED_VALUE } from '../../lib/protected-redaction.js';
+import { markProtectedPage, isProtectedPage, redactAriaValues, redactStructureValues, redactTableRows, scrubDeep, protectedPageError, REDACTED_VALUE } from '../../lib/protected-redaction.js';
 import { annotateAriaSnapshotRefs } from '../../lib/aria-annotate.js';
 
 // Synthetic test card only (a public processor test number); never a real card.
@@ -116,12 +116,17 @@ describe('protected page redaction', () => {
     expect(JSON.stringify(out)).not.toContain('ABC-777-XYZ');
   });
 
-  test('scrubbedError keeps name and code for routing but drops the value and page stack', () => {
-    const err = Object.assign(new Error(`bad ${TEST_PAN} and ABC-777-XYZ`), { name: 'TimeoutError', code: 'x' });
-    const safe = scrubbedError(err, ['ABC-777-XYZ']);
-    expect(safe.name).toBe('TimeoutError');
-    expect(safe.code).toBe('x');
-    expect(JSON.stringify({ m: safe.message, s: safe.stack })).not.toMatch(/4111111111111111|ABC-777-XYZ/);
+  test('protectedPageError never carries page text and keeps routing intact', () => {
+    const page = Object.assign(new Error(`bad ${TEST_PAN} and ABC-777-XYZ`), { name: 'TypeError' });
+    const safe = protectedPageError(page);
+    expect(safe.name).toBe('TypeError');
+    expect(JSON.stringify({ m: safe.message, s: safe.stack })).not.toMatch(/4111|ABC-777-XYZ|bad /);
+    // Server-coded errors pass through unchanged, so status, code and recovery stay as on master.
+    const timeout = Object.assign(new Error('Operation timed out'), { code: 'operation_timeout', statusCode: 503, retryable: true });
+    expect(protectedPageError(timeout)).toBe(timeout);
+    // Page-originated class messages are replaced by a fixed message of the same class.
+    expect(protectedPageError(new Error(`page.evaluate: Timeout 30000ms exceeded ${TEST_PAN}`)).message).toMatch(/timed out after/);
+    expect(protectedPageError(new Error(`Target page, context or browser has been closed ${TEST_PAN}`)).message).toBe('Target page, context or browser has been closed');
   });
 
   test('a card number coerced to a number is redacted, ordinary numbers are kept', () => {
@@ -134,12 +139,14 @@ describe('protected page redaction', () => {
     expect(scrubDeep({ cvc: 42, other: 7 }, ['042'], { pageNumbers: true }).other).toBe(7);
   });
 
-  test('a short live value never rewrites refs, counters or longer numbers in a route body', () => {
+  test('a short live value is removed from page text but never from refs or server counters', () => {
     const body = { snapshot: '- textbox "CVC" [e123]: x\n- text: Order 12345, code 123', refsCount: 123, nextOffset: 42 };
     const out = scrubDeep(body, ['123', '042']);
     expect(out.snapshot).toContain('[e123]');
-    expect(out.snapshot).toContain('Order 12345');
     expect(out.snapshot).toContain(`code ${REDACTED_VALUE}`);
+    // Inside other page text the value is still removed.
+    expect(out.snapshot).toContain(`Order ${REDACTED_VALUE}45`);
+    expect(scrubDeep('tok_ABC-777-XYZ_v2 and x9ABC-777-XYZ', ['ABC-777-XYZ'])).not.toContain('ABC-777-XYZ');
     expect(out.refsCount).toBe(123);
     expect(out.nextOffset).toBe(42);
   });

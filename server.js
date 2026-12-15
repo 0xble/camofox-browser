@@ -32,7 +32,7 @@ import { MIN_USABLE_POPUP, POPUP_RESIZE_TARGET, shouldResizePopup } from './lib/
 import { windowSnapshot } from './lib/snapshot.js';
 import { chooseRefsAfterRebuild, iframeSnapshotBudgetMs, markRefsIncomplete, retainedRefsStillAttached } from './lib/snapshot-refs.js';
 import { extractPageStructure as extractRawPageStructure, extractTableRows, attachStructureRefs } from './lib/page-structure.js';
-import { isProtectedPage, redactAriaValues, redactStructureValues, redactTableRows, scrubDeep, scrubbedError, liveFieldValues, screenshotPage } from './lib/protected-redaction.js';
+import { isProtectedPage, redactAriaValues, redactStructureValues, redactTableRows, scrubDeep, protectedPageError, liveFieldValues, screenshotPage } from './lib/protected-redaction.js';
 import {
   MAX_DOWNLOAD_INLINE_BYTES,
   clearTabDownloads,
@@ -8509,17 +8509,12 @@ app.post('/tabs/:tabId/evaluate', express.json({ limit: CONFIG.evaluateMaxBodySi
     if (req.body?.secret === true || req.body?.paymentOperation !== undefined || req.body?.frameId !== undefined || req.body?.merchantOrigin !== undefined || req.body?.frameOrigin !== undefined) {
       return res.status(409).json({ error: 'Protected evaluation refused or failed; rediscover before retrying.', code: 'payment_frame_binding' });
     }
-    // A page exception can quote a protected field; scrub it before it reaches
-    // the log, the tab:error event or the response.
     const evalPage = sessions.get(normalizeUserId(req.body?.userId)) && findTab(sessions.get(normalizeUserId(req.body?.userId)), req.params.tabId)?.tabState?.page;
-    // A timed-out or closed page is not queried again (that could stall the
-    // reply); its Playwright-generated message carries no page value.
-    if (isProtectedPage(evalPage)) {
-      const kind = classifyError(err);
-      const live = kind === 'timeout' || kind === 'dead_context' || err.code === 'request_timeout' ? []
-        : await Promise.race([liveFieldValues(evalPage), new Promise(resolve => setTimeout(resolve, 2000, []))]).catch(() => []);
-      err = scrubbedError(err, live);
-    }
+    // A page exception can quote a protected field. Without querying the
+    // page again, server-coded errors pass through and any other message is
+    // replaced by a fixed one for its class, before the log, the tab:error
+    // event or the response.
+    if (isProtectedPage(evalPage)) err = protectedPageError(err);
     log('error', 'evaluate failed', { reqId: req.reqId, tabId: req.params.tabId, error: err.message });
     // A timeout keeps the tab but holds its lock until the
     // script settles: operation_timeout, then tab_busy for queued work (CAMOFOX-006).
