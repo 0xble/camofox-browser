@@ -30,15 +30,20 @@ describe('protected type through pinned merchant payment chains (synthetic Camou
       return listen(server);
     };
     o = {};
-    for (const name of ['zoom', 'zuora', 'uber', 'payments', 'fields', 'foreign']) o[name] = await origin(name);
+    for (const name of ['zoom', 'zuora', 'uber', 'payments', 'fields', 'foreign', 'shared']) o[name] = await origin(name);
     route.zuora = html(() => `${CARD_FIELD}${EXPIRY}`);
     route.fields = html(() => CARD_FIELD);
+    route.shared = html(req => (req.url.startsWith('/wrap-payments')
+      ? `<iframe name="payments_hub" src="${o.payments}/add"></iframe>`
+      : CARD_FIELD));
     route.foreign = html(req => (req.url.startsWith('/wrap-payments')
       ? `<iframe name="payments_hub" src="${o.payments}/add"></iframe>`
       : CARD_FIELD));
     route.payments = html(req => (req.url.startsWith('/sandboxed')
       ? `<iframe name="hosted-field-number" sandbox="allow-scripts allow-same-origin" src="${o.fields}/number"></iframe>`
-      : `<select aria-label="Country"><option>US</option></select><iframe name="hosted-field-number" src="${o.fields}/number"></iframe>`));
+      : req.url.startsWith('/shared')
+        ? `<iframe name="shared-field" src="${o.shared}/field"></iframe>`
+        : `<select aria-label="Country"><option>US</option></select><iframe name="hosted-field-number" src="${o.fields}/number"></iframe>`));
     route.zoom = html(req => ({
       '/billing/payment': `<iframe name="z_hppm_iframe" src="${o.zuora}/apps/PublicHostedPageLite.do"></iframe>`,
       '/fields-direct': `<iframe name="hosted-field-number" src="${o.fields}/number"></iframe>`,
@@ -48,11 +53,14 @@ describe('protected type through pinned merchant payment chains (synthetic Camou
       '/fields-direct': `<iframe name="hosted-field-number" src="${o.fields}/number"></iframe>`,
       '/zuora': `<iframe name="z_hppm_iframe" src="${o.zuora}/apps/PublicHostedPageLite.do"></iframe>`,
       '/foreign-wrap': `<iframe name="wrapper" src="${o.foreign}/wrap-payments"></iframe>`,
+      '/shared-wrap': `<iframe name="wrapper" src="${o.shared}/wrap-payments"></iframe>`,
+      '/pinned-then-shared': `<iframe name="payments_hub" src="${o.payments}/shared"></iframe>`,
+      '/shared-direct': `<iframe name="shared-field" src="${o.shared}/field"></iframe>`,
       '/sandboxed': `<iframe name="payments_hub" src="${o.payments}/sandboxed"></iframe>`,
       '/sandboxed-hub': `<iframe name="payments_hub" sandbox="allow-scripts allow-same-origin" src="${o.payments}/add"></iframe>`,
     })[req.url] || '');
     protectedType = createProtectedType({
-      processorOrigins: [],
+      processorOrigins: [o.shared],
       merchantChains: {
         [o.zoom]: [[o.zuora]],
         [o.uber]: [[o.payments, o.fields]],
@@ -136,6 +144,20 @@ describe('protected type through pinned merchant payment chains (synthetic Camou
     const nested = await open(`${o.uber}/foreign-wrap`, 'hosted-field-number');
     await refusedWithoutDisclosure(protectedType(page, nested.locator('#pan'), TEST_PAN, { merchantOrigin: o.uber }));
     expect(await nested.locator('#pan').inputValue()).toBe('');
+  });
+
+  test('shared and pinned hops never mix, while the shared rule still applies on its own', async () => {
+    // Shared processor wrapping the pinned chain.
+    const wrapped = await open(`${o.uber}/shared-wrap`, 'hosted-field-number');
+    await refusedWithoutDisclosure(protectedType(page, wrapped.locator('#pan'), TEST_PAN, { merchantOrigin: o.uber }));
+    expect(await wrapped.locator('#pan').inputValue()).toBe('');
+    // Shared processor nested under a pinned hop does not inherit its trust.
+    const nested = await open(`${o.uber}/pinned-then-shared`, 'shared-field');
+    await refusedWithoutDisclosure(protectedType(page, nested.locator('#pan'), TEST_PAN, { merchantOrigin: o.uber }));
+    expect(await nested.locator('#pan').inputValue()).toBe('');
+    // A shared processor directly under the merchant keeps working.
+    const direct = await open(`${o.uber}/shared-direct`, 'shared-field');
+    expect(await protectedType(page, direct.locator('#pan'), TEST_PAN, { merchantOrigin: o.uber })).toEqual({ filled: true, kind: 'text' });
   });
 
   test('a sandboxed frame anywhere on a pinned chain is refused', async () => {
