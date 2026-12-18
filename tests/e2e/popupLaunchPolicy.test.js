@@ -5,12 +5,17 @@ import path from 'node:path';
 import { firefox } from 'playwright-core';
 import { launchOptions } from 'camoufox-js';
 import { createPluginEvents } from '../../lib/plugins.js';
+import { resolveHostOs } from '../../lib/fingerprint-os.js';
 import { launchSharedIdentityContext } from '../../lib/shared-identity-launch.js';
 import registerHardening from '../../plugins/local-hardening/index.js';
 
 let site;
 let url;
 let root;
+// Fingerprint the host OS in both launch modes, as the server does. Without
+// `os`, Camoufox samples Windows, macOS or Linux at random, and a fingerprint
+// for another OS starts and opens pages several times slower than the host's.
+const hostOS = resolveHostOs(null, os.platform());
 
 beforeAll(async () => {
   root = await fs.mkdtemp(path.join(os.tmpdir(), 'camofox-popup-policy-'));
@@ -46,11 +51,11 @@ describe.each(['ephemeral', 'persistent identity'])('%s launch', kind => {
     if (kind === 'persistent identity') {
       context = await launchSharedIdentityContext(path.join(root, 'identity'), {
         launchOptions, firefox, os,
-        getHostOS: () => os.platform() === 'darwin' ? 'macos' : os.platform() === 'win32' ? 'windows' : 'linux',
+        getHostOS: () => hostOS,
         config: { disableDefaultAddons: true }, events,
       });
     } else {
-      const options = await launchOptions({ headless: true, humanize: false, geoip: false, exclude_addons: ['UBO'] });
+      const options = await launchOptions({ headless: true, os: hostOS, humanize: false, geoip: false, exclude_addons: ['UBO'] });
       await events.emitAsync('browser:launching', { options });
       browser = await firefox.launch(options);
       context = await browser.newContext();
