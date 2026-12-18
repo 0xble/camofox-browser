@@ -24,6 +24,10 @@ remote; `upstream` is fetch-only and must never receive pushes. The upstream MIT
   accepts either prefix only for the release's own version and known platforms,
   requires each asset's upstream sha256, and keeps upstream's `manifest.json` as
   `upstream-manifest.json`. Mirroring a release does not change the engine pin.
+- Root `overrides` pin `glob`, `minimatch` and `hono` to exact versions, so
+  Dependabot security updates for them report `security_update_not_possible`
+  instead of opening a PR. Raise those pins by hand to a patched release, and on
+  upstream sync keep the higher of the two pins.
 - `agenthook-notify.yml` secrets are optional; the fork has no agenthook
   configuration, so notification is skipped instead of failing its callers.
 
