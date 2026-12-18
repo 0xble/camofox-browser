@@ -5,7 +5,7 @@ import path from 'node:path';
 const root = mkdtempSync(path.join(os.tmpdir(), 'humanize-policy-'));
 // The shared launcher uses camoufox-js's install directory, not an unrelated
 // default cache when CAMOUFOX_INSTALL_DIR selects a different engine.
-jest.unstable_mockModule('camoufox-js/dist/pkgman.js', () => ({ INSTALL_DIR: root }));
+jest.unstable_mockModule('camoufox-js/dist/pkgman.js', () => ({ INSTALL_DIR: root, launchPath: () => path.join(root, 'compat') }));
 const { launchSharedIdentityContext } = await import('../../lib/shared-identity-launch.js');
 beforeEach(() => mkdirSync(root, { recursive: true }));
 afterEach(() => rmSync(root, { recursive: true, force: true }));
@@ -38,6 +38,23 @@ test.each([
 
 test.each(['linux', 'win32'])('humanize stays on with unknown engine on %s', async platform => {
   expect((await sharedOptions(undefined, platform)).humanize).toBe(true);
+});
+
+test('a newer cache cannot enable native input for an older unmapped bundle', async () => {
+  const old = path.join(root, 'old');
+  mkdirSync(old);
+  writeFileSync(path.join(old, 'browser'), '');
+  writeFileSync(path.join(old, 'version.json'), '{"version":"158.0.1","release":"beta.40"}');
+  writeFileSync(path.join(root, 'version.json'), '{"version":"159.0","release":"beta.47"}');
+  writeFileSync(path.join(root, 'paired'), '');
+  symlinkSync(path.join(old, 'browser'), path.join(root, 'compat'));
+  const config = { sharedIdentityExecutables: new Map([['id1', path.join(root, 'paired')]]) };
+  const launchOptions = jest.fn(async options => ({ ...options, executablePath: path.join(root, 'compat') }));
+  await launchSharedIdentityContext(root, {
+    config, userId: 'id2', launchOptions, firefox: { launchPersistentContext: async () => ({}) },
+    os: { platform: () => 'darwin' }, getHostOS: () => 'macos', events: { emitAsync: async () => {} },
+  });
+  expect(launchOptions.mock.calls[0][0].humanize).toBe(false);
 });
 
 test('ephemeral and shared launch use the same engine-aware policy', async () => {

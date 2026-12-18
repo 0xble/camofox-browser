@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { jest } from '@jest/globals';
 import { createProfileCleanupGuard } from '../../lib/cleanup-policy.js';
-import { darwinDescendantProfilePaths, parseDarwinProcesses, snapshotDarwinProcesses } from '../../lib/darwin-processes.js';
+import { findBrowserPid, darwinDescendantProfilePaths, parseDarwinProcesses, snapshotDarwinProcesses } from '../../lib/darwin-processes.js';
 import { liveBrowserProfilePaths } from '../../lib/process-ownership.js';
 
 const PS_OUTPUT = `
@@ -14,6 +14,12 @@ const PS_OUTPUT = `
 `;
 
 describe('macOS live profile discovery', () => {
+  test('retains ownership and handoff for a Camoucat app outside the cache', () => {
+    const processes = parseDarwinProcesses('102 100 /Applications/Camoucat.app/Contents/MacOS/camoucat -profile /tmp/named -silent');
+    expect(findBrowserPid(100, processes, '/tmp/named')).toBe(102);
+    expect(darwinDescendantProfilePaths(100, processes)).toEqual(['/tmp/named']);
+  });
+
   test('reads only browser main processes owned by this server, including paths with spaces', () => {
     const profiles = darwinDescendantProfilePaths(100, parseDarwinProcesses(PS_OUTPUT));
     expect(profiles).toEqual([
