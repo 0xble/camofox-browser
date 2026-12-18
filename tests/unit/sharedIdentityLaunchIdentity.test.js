@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
 import fs from 'node:fs/promises';
 import { testMainDisplay, withWindowConfig } from '../helpers/sharedLaunchGeometry.js';
-import { readFileSync, rmSync, symlinkSync } from 'node:fs';
+import { linkSync, readFileSync, renameSync, rmSync, symlinkSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -323,6 +323,82 @@ describe('shared identity persistent launch identity', () => {
     await fs.rm(configured);
     await fs.symlink(paired, configured);
     await expect(prepareEphemeralBrowser(config, first.external)).rejects.toThrow('paired');
+  });
+
+  test('a default replaced by a hard link to the paired engine during the checks is rejected', async () => {
+    const paired = path.join(profile, 'paired');
+    const executablePath = path.join(profile, 'default');
+    await fs.writeFile(paired, '');
+    await fs.writeFile(executablePath, '');
+    class RetargetingMap extends Map {
+      values() {
+        rmSync(executablePath);
+        linkSync(paired, executablePath);
+        return super.values();
+      }
+    }
+    const config = { sharedIdentityExecutables: new RetargetingMap([['id1', paired]]) };
+    await expect(resolveBrowserExecutable(config, undefined, executablePath)).rejects.toThrow('changed after its checks');
+  });
+
+  test('a canonical app directory swapped for a symlink to the paired app during the checks writes nothing there', async () => {
+    const engine = await makeMacApp(path.join(profile, 'a'));
+    const paired = await makeMacApp(path.join(profile, 'paired'));
+    const pairedEntries = async () => (await fs.readdir(path.dirname(paired))).sort();
+    const before = await pairedEntries();
+    class RetargetingMap extends Map {
+      values() {
+        renameSync(path.join(profile, 'a'), path.join(profile, 'a-old'));
+        symlinkSync(path.join(profile, 'paired'), path.join(profile, 'a'));
+        return super.values();
+      }
+    }
+    const config = {
+      camoufoxExecutablePath: engine, camoufoxCacheDir: path.join(profile, 'cache'),
+      sharedIdentityExecutables: new RetargetingMap([['id1', paired]]),
+    };
+    await expect(prepareEphemeralBrowser(config)).rejects.toThrow('changed after its checks');
+    expect(await pairedEntries()).toEqual(before);
+  });
+
+  test('an engine replaced by a hard link to the paired engine during launch hooks is not launched', async () => {
+    const paired = path.join(profile, 'paired');
+    const engine = path.join(profile, 'engine');
+    await fs.writeFile(paired, '', { mode: 0o755 });
+    await fs.writeFile(engine, '', { mode: 0o755 });
+    // The default engine (no override), as an ephemeral launch selects it.
+    launchPath.mockReturnValue(engine);
+    const { launchPath: selected, checked } = await prepareEphemeralBrowser({ sharedIdentityExecutables: new Map([['id1', paired]]) });
+    expect(selected).toBe(await fs.realpath(engine));
+    const swap = async () => { await fs.rm(engine); await fs.link(paired, engine); };
+    await expect(applyBrowserLaunchHooks({}, { emitAsync: swap }, selected, checked)).rejects.toThrow('changed after its checks');
+    await fs.rm(engine); await fs.writeFile(engine, '', { mode: 0o755 });
+    // The persistent path revalidates after hooks too, and never launches.
+    await expect(launch({
+      userId: 'id2', executablePath: engine, config: { sharedIdentityExecutables: new Map([['id1', paired]]) }, emitAsync: swap,
+    })).rejects.toThrow('changed after its checks');
+  });
+
+  test('an engine replaced during runtime add-on preparation is not launched', async () => {
+    const paired = path.join(profile, 'paired');
+    const engine = path.join(profile, 'engine');
+    await fs.writeFile(paired, '');
+    await fs.writeFile(engine, '');
+    launchPath.mockReturnValue(engine);
+    const firefox = { launchPersistentContext: jest.fn() };
+    await expect(launchSharedIdentityContext(profile, {
+      userId: 'id2', headed: true, extensions: [], firefox,
+      visibility: { addon: path.join(profile, 'addon.xpi') },
+      launchOptions: async options => ({ ...withWindowConfig(options), executablePath: engine }),
+      discoverMainDisplay: testMainDisplay, os: { platform: () => 'darwin' }, getHostOS: () => 'macos',
+      config: { sharedIdentityExecutables: new Map([['id1', paired]]), directIdentity },
+      events: { emitAsync: async () => {} },
+      prepareRuntimeAddons: async () => {
+        await fs.rm(engine); await fs.link(paired, engine);
+        return { args: [], firefoxUserPrefs: {}, install: async () => {}, close: async () => {} };
+      },
+    })).rejects.toThrow('changed after its checks');
+    expect(firefox.launchPersistentContext).not.toHaveBeenCalled();
   });
 
   test('a rejected ephemeral override leaves the paired app untouched', async () => {
